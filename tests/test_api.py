@@ -1,5 +1,5 @@
 """dock.api as its callers use it: the dock named by its URL, values and
-bytes in and out (docs/api/dock.md)."""
+bytes in and out (docs/api.md)."""
 
 import hashlib
 import json

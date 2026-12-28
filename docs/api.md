@@ -4,12 +4,11 @@ The dock keeps what machines made: the freight's deliveries, models, run
 records and cached results. Everything on it can be made again. It knows
 nothing of the depot, the freight or WPT.
 
-The dock is a service, which `packages/dock/README.md` presents and
-`packages/dock/openapi.yaml` describes. This document is about `dock.api`,
-the same dock inside the caller's own process, over the same files. WPT, the
-depot and the freight ask the service and import nothing of the package
-`dock` (`packages/wpt-utils/tests/test_part_imports.py` checks it for WPT). A
-change to the module changes this document in the same commit.
+The dock is a service, which `README.md` presents and `openapi.yaml`
+describes. This document is about `dock.api`, the same dock inside the
+caller's own process, over the same files. Other programs ask the service
+and import nothing of this package. A change to the module changes this
+document in the same commit.
 
 While a service runs on a dock, only the service writes the logs of runs
 there: it does not see the lines `dock.api` adds to a file it already read.
@@ -132,8 +131,8 @@ added to line by line, by several processes at once if need be.
 ## The layout
 
 ```
-deliveries/<delivery key>/   what the freight delivered for a request (freight.md)
-corpora/<name>/              a corpus built before the freight, still read by wpt train
+deliveries/<delivery key>/   what the freight delivered for a request
+corpora/<name>/              a corpus built before the freight
 models/<name>/               a model's files
 runs/<run>/                  each command's record of one run
 cache/<stage>/<fingerprint>  results that can be made again

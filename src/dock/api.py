@@ -1,4 +1,4 @@
-"""What code outside the dock asks of it (docs/api/dock.md). Every call
+"""What code outside the dock asks of it (docs/api.md). Every call
 names the dock by its URL, as DOCK gives it, and takes and gives only
 values JSON can carry and bytes, alone or as a stream of pieces, so each
 can become a route without its callers changing. No call hands out a dock

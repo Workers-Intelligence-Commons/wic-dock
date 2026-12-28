@@ -3,7 +3,7 @@
 The dock is a service (dock.service, over dock.store and dock.runs). This
 module and dock.api are the dock inside the caller's own process, over the
 same files, for the callers that do not go through the service yet
-(docs/api/dock.md). Each points the DOCK setting at its own dock,
+(docs/api.md). Each points the DOCK setting at its own dock,
 
     DOCK=file:///home/me/dock           a local folder
     DOCK=s3://bucket/prefix             an S3-compatible bucket

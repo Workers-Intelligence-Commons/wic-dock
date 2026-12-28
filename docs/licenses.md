@@ -1,0 +1,54 @@
+# Licenses
+
+The code and documents of this repository are under AGPL-3.0-or-later.
+
+## Dependencies
+
+Every package `uv.lock` can install, with the license it declares, read from
+its metadata and, where that is vague or missing, from its license files. All
+of them were checked for the versions below, and are compatible with
+AGPL-3.0-or-later.
+
+| Package | Version | License |
+| --- | --- | --- |
+| anyio | 4.16.0 | MIT |
+| attrs | 26.1.0 | MIT |
+| boto3 | 1.43.113 | Apache-2.0 |
+| botocore | 1.43.113 | Apache-2.0 |
+| certifi | 2026.7.22 | MPL-2.0 |
+| cffi | 2.1.1 | MIT-0 |
+| charset-normalizer | 3.5.2 | MIT |
+| click | 8.5.1 | BSD-3-Clause |
+| colorama | 0.4.6 | BSD-3-Clause |
+| cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause |
+| h11 | 0.16.0 | MIT |
+| httpcore | 1.0.9 | BSD-3-Clause |
+| httptools | 0.9.0 | MIT |
+| httpx | 0.29.0 | BSD-3-Clause |
+| idna | 3.20 | BSD-3-Clause |
+| iniconfig | 2.3.1 | MIT |
+| jmespath | 1.1.0 | MIT |
+| jsonschema | 4.26.0 | MIT |
+| jsonschema-specifications | 2025.9.1 | MIT |
+| markupsafe | 3.0.4 | BSD-3-Clause |
+| moto | 5.2.4 | Apache-2.0 |
+| packaging | 26.3 | Apache-2.0 OR BSD-2-Clause |
+| pluggy | 1.6.0 | MIT |
+| py-partiql-parser | 0.6.3 | MIT |
+| pycparser | 3.11 | BSD-3-Clause |
+| pygments | 2.21.0 | BSD-2-Clause |
+| pytest | 9.1.1 | MIT |
+| python-dateutil | 2.9.0.post0 | Apache-2.0 AND BSD-3-Clause |
+| pyyaml | 6.0.3 | MIT |
+| referencing | 0.37.0 | MIT |
+| requests | 2.34.2 | Apache-2.0 |
+| responses | 0.26.3 | Apache-2.0 |
+| rpds-py | 2026.9.1 | MIT |
+| s3transfer | 0.19.2 | Apache-2.0 |
+| six | 1.17.0 | MIT |
+| starlette | 1.11.2 | BSD-3-Clause |
+| typing-extensions | 4.16.0 | PSF-2.0 |
+| urllib3 | 2.8.0 | MIT |
+| uvicorn | 0.58.0 | BSD-3-Clause |
+| werkzeug | 3.1.9 | BSD-3-Clause |
+| xmltodict | 1.0.4 | MIT |

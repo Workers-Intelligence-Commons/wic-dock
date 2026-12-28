@@ -57,12 +57,11 @@ dock put KEY FILE
 - `dock.kinds` holds the places files can be kept in, and the few file
   operations each supplies.
 - `dock_app` is the command.
-- `dock.api` is the dock without its service, inside the caller's process,
-  for callers that do not ask the service yet.
+- `dock.api` is the dock without its service, inside the caller's process
+  (`docs/api.md`).
 
 ## Tests
 
 ```
-uv pip install -e . --group test
-pytest
+uv run pytest
 ```
