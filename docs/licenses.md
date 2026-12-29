@@ -21,10 +21,12 @@ AGPL-3.0-or-later.
 | click | 8.5.1 | BSD-3-Clause |
 | colorama | 0.4.6 | BSD-3-Clause |
 | cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause |
+| execnet | 2.1.2 | MIT |
 | h11 | 0.16.0 | MIT |
 | httpcore | 1.0.9 | BSD-3-Clause |
 | httptools | 0.9.0 | MIT |
 | httpx | 0.29.0 | BSD-3-Clause |
+| hypothesis | 6.179.0 | MPL-2.0 |
 | idna | 3.20 | BSD-3-Clause |
 | iniconfig | 2.3.1 | MIT |
 | jmespath | 1.1.0 | MIT |
@@ -38,6 +40,7 @@ AGPL-3.0-or-later.
 | pycparser | 3.11 | BSD-3-Clause |
 | pygments | 2.21.0 | BSD-2-Clause |
 | pytest | 9.1.1 | MIT |
+| pytest-xdist | 3.9.0 | MIT |
 | python-dateutil | 2.9.0.post0 | Apache-2.0 AND BSD-3-Clause |
 | pyyaml | 6.0.3 | MIT |
 | referencing | 0.37.0 | MIT |
@@ -46,6 +49,7 @@ AGPL-3.0-or-later.
 | rpds-py | 2026.9.1 | MIT |
 | s3transfer | 0.19.2 | Apache-2.0 |
 | six | 1.17.0 | MIT |
+| sortedcontainers | 2.4.0 | Apache-2.0 |
 | starlette | 1.11.2 | BSD-3-Clause |
 | typing-extensions | 4.16.0 | PSF-2.0 |
 | urllib3 | 2.8.0 | MIT |
