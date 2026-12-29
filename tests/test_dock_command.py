@@ -4,10 +4,12 @@ import hashlib
 import io
 import json
 import sys
+from importlib.metadata import version
 
 import pytest
 
 from dock_app import main
+from tests.conftest import TOKEN
 
 
 @pytest.fixture
@@ -93,6 +95,8 @@ def test_a_token_leaves_this_machine_only_encrypted(asked, monkeypatch, capsys, 
 
     def ask(self, request, **_):
         reached.append((str(request.url), request.headers.get("authorization")))
+        if request.url.path == "/v1/health":
+            return httpx.Response(204, headers={"Service-Version": version("wic-dock")})
         raise httpx.ConnectError("not in this test")
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", ask)
@@ -100,6 +104,7 @@ def test_a_token_leaves_this_machine_only_encrypted(asked, monkeypatch, capsys, 
     (asked / "a").write_bytes(b"a")
     assert main(["put", "a", str(asked / "a")]) == 1
     assert bool(reached) == sent
+    assert [token for _, token in reached if token] == [f"Bearer {TOKEN}"] * sent
     if not sent:
         assert "DOCK_TOKEN_IN_CLEAR" in capsys.readouterr().err
         monkeypatch.setenv("DOCK_TOKEN_IN_CLEAR", "yes")  # a VPN
@@ -129,6 +134,7 @@ def test_an_answer_that_grows_a_great_deal_is_never_held_whole(tmp_path, monkeyp
     class Hostile(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
             self.send_response(200)
+            self.send_header("Service-Version", version("wic-dock"))
             self.send_header("Content-Encoding", "zstd")
             self.send_header("Content-Length", str(len(sent)))
             self.end_headers()
@@ -149,6 +155,53 @@ def test_an_answer_that_grows_a_great_deal_is_never_held_whole(tmp_path, monkeyp
             tracemalloc.stop()
             server.shutdown()
     assert (tmp_path / "zeros").stat().st_size == size
+
+
+@pytest.mark.parametrize("theirs, agrees", [("same", True), ("same.7", True), ("9.0.0", False), ("0.99.0", False), (None, False)])
+def test_a_service_of_another_version_is_asked_nothing(tmp_path, monkeypatch, capsys, theirs, agrees):
+    """It is asked for its version once, without the token, and then only when they agree for what was wanted."""
+    import http.server
+    import threading
+
+    ours = version("wic-dock")
+    if theirs and theirs.startswith("same"):
+        theirs = theirs.replace("same", ".".join(ours.split(".")[:2]) + ".0")
+    asked = []
+
+    class Service(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append((self.path.partition("?")[0], self.headers["Authorization"]))
+            body = b"" if self.path == "/v1/health" else json.dumps({"files": [], "after": None if len(asked) > 2 else "a"}).encode()
+            self.send_response(200)
+            if theirs is not None:
+                self.send_header("Service-Version", theirs)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_PUT(self):
+            asked.append((self.path, None))
+            self.send_error(500)
+
+        def log_message(self, *_):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Service) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("DOCK", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("DOCK_TOKEN", TOKEN)
+        (tmp_path / "a").write_bytes(b"a")
+        try:
+            assert main(["find", "a"]) == (0 if agrees else 1)
+            assert asked == [("/v1/health", None)] + [("/v1/files", None)] * 2 * agrees
+            if not agrees:
+                assert main(["put", "a", "a"]) == main(["fetch", "a"]) == 1
+                assert asked == [("/v1/health", None)] * 3
+                said = capsys.readouterr().err
+                assert "Traceback" not in said and (ours in said and theirs in said if theirs else "version" in said)
+        finally:
+            server.shutdown()
 
 
 def test_the_help_and_a_wrong_command_line(capsys):

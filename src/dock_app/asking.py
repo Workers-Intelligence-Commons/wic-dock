@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 from compression import zstd
+from importlib.metadata import version
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -30,6 +31,10 @@ class Unreachable(DockError):
     """The service did not answer."""
 
 
+class OtherVersion(DockError):
+    """The service is not of a version this command can ask."""
+
+
 def address() -> str:
     found = setting(ADDRESS)
     if found is None:
@@ -49,6 +54,7 @@ class Dock:
         self.near = is_this_machine(urlparse(self.address).hostname or "")
         # a proxy the environment names never sees what this machine says to itself
         self.client = httpx.Client(base_url=self.address, timeout=httpx.Timeout(30, read=None), trust_env=not self.near)
+        self.agreed = False  # whether the service said a version this command can ask
 
     def __enter__(self):
         return self
@@ -56,8 +62,23 @@ class Dock:
     def __exit__(self, *_):
         self.client.close()
 
+    def _agree(self):
+        """OtherVersion unless the first two numbers of the service's version
+        are this command's. Asked once, before the first request."""
+        if self.agreed:
+            return
+        self.agreed = True
+        with self._asked("GET", "/v1/health") as answer:
+            theirs, ours = answer.headers.get("service-version"), version("wic-dock")
+        if theirs is None:
+            raise OtherVersion(f"{self.address} does not say its version, as the dock's service does")
+        if theirs.split(".")[:2] != ours.split(".")[:2]:
+            raise OtherVersion(f"the service at {self.address} is of version {theirs}, and this command of version "
+                               f"{ours}: use the command that came with the service")
+
     @contextlib.contextmanager
     def _asked(self, method, path, **request):
+        self._agree()
         try:
             with self.client.stream(method, path, **request) as answer:
                 if answer.is_error:
