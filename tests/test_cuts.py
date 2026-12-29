@@ -125,9 +125,8 @@ def test_a_kill_at_any_change_of_the_disk_loses_nothing_that_was_answered(progra
     assert n > 60  # the steps do change the disk that often
 
 
-@pytest.mark.parametrize("old, step", [(False, 1), (True, 17)], ids=["an empty one", "an old one"])
-def test_a_kill_while_it_starts_on_a_store_leaves_nothing_to_the_next_start(program, old, step):
-    """The first start on a store writes in it, and brings an older one up to date."""
+@pytest.mark.parametrize("old", [False, True], ids=["an empty one", "an old one"])
+def test_a_kill_while_it_starts_on_a_store_leaves_nothing_to_the_next_start(program, old):
     import zipfile
 
     from tests.test_old_docks import HERE
@@ -135,7 +134,7 @@ def test_a_kill_while_it_starts_on_a_store_leaves_nothing_to_the_next_start(prog
     dock, armed = program.folder / "dock", program.folder / "armed"
     armed.touch()
     given = json.loads((HERE / "before-split.json").read_text())["folder"]["files"] if old else {}
-    for n in range(0, 1000, step):
+    for n in range(1000):
         shutil.rmtree(dock)
         dock.mkdir()
         if old:
@@ -156,7 +155,7 @@ def test_a_kill_while_it_starts_on_a_store_leaves_nothing_to_the_next_start(prog
         assert not list(dock.glob(".partial-*")) and not list((dock / ".local" / "incoming").iterdir())
         if ended:  # it now starts without a kill
             break
-    assert ended and n > 3 * step
+    assert ended and n > 1
 
 
 def test_what_is_answered_is_on_the_disk_names_included(tmp_path, monkeypatch):

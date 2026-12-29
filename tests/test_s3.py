@@ -46,8 +46,11 @@ def until(true, seconds=60):
 def s3(tmp_path_factory):
     """The address of a server that holds one bucket, wic-test."""
     config = tmp_path_factory.mktemp("s3") / "s3.json"
-    config.write_text(json.dumps({"identities": [{"name": "dock", "actions": ["Admin", "Read", "Write", "List"], "credentials": [
-        {"accessKey": KEYS["access_key_id"], "secretKey": KEYS["secret_access_key"]}]}]}))
+    config.write_text(json.dumps({"identities": [
+        {"name": "dock", "actions": ["Admin", "Read", "Write", "List"], "credentials": [
+            {"accessKey": KEYS["access_key_id"], "secretKey": KEYS["secret_access_key"]}]},
+        {"name": "limited", "actions": [f"{action}:wic-test/limited/*" for action in ("Read", "Write", "List")], "credentials": [
+            {"accessKey": "limited", "secretKey": "limited-secret"}]}]}))
     config.chmod(0o644)
     name = f"essai-dock-s3-{secrets.token_hex(3)}"
     for left in reversed(range(5)):
@@ -226,7 +229,11 @@ def test_files_of_every_size_go_and_come_back_whatever_is_cut_once(served, betwe
                 found = client.get("/v1/file", params={"key": key})
                 assert hashlib.sha256(found.content).digest() == hashlib.sha256(data).digest(), fault
             between.fault = lambda method, path: None
-            assert uploads(store, served.prefix) == []
+            left = uploads(store, served.prefix)
+            # one that began without its answer coming is not known to be the service's: it stays
+            assert len(left) <= isinstance(fault, tuple)
+            for one in left:
+                store.abort_multipart_upload(Bucket="wic-test", Key=one["Key"], UploadId=one["UploadId"])
             for key in ("large", "small", "one-part"):
                 client.delete("/v1/file", params={"key": f"f{number}/{key}"})
 
@@ -279,10 +286,11 @@ def test_the_parts_of_an_upload_the_service_died_in_are_removed_when_it_starts(s
         sending.join(30)
     assert cut and len(uploads(store, served.prefix)) == 1
     between.fault = lambda method, path: None
+    theirs = store.create_multipart_upload(Bucket="wic-test", Key=f"{served.prefix}/file")["UploadId"]
     began = time.monotonic()
     served.start(**served.s3)
     assert time.monotonic() - began < 20  # it knows its own claim: it does not wait
-    assert uploads(store, served.prefix) == []
+    assert [one["UploadId"] for one in uploads(store, served.prefix)] == [theirs]  # of another program, for all it knows
     with served.client() as client:
         assert client.get("/v1/file?key=file").content == b"old"
     assert not list((served.folder / "cache").rglob("incoming/*"))
@@ -337,6 +345,26 @@ def test_a_slow_store_is_waited_for(served, between):
         assert client.put("/v1/file?key=file", content=data).is_success
         between.fault = lambda method, path: ("slow", MIB) if method == "GET" and path.endswith("/file") else None
         assert client.get("/v1/file?key=file").content == data
+
+
+def test_keys_limited_to_the_prefix_are_enough_and_others_are_refused_in_one_line(program, between):
+    limited = {"DOCK_STORE_ACCESS_KEY_ID": "limited", "DOCK_STORE_SECRET_ACCESS_KEY": "limited-secret",
+               "DOCK_STORE_ENDPOINT_URL": between.url, "XDG_CACHE_HOME": str(program.folder / "cache")}
+    program.start(DOCK_STORE="s3://wic-test/limited", **limited)
+    large = noise(6, 70 * MIB)
+    with program.client() as client:
+        for key, data in (("large", large), ("small", b"x")):
+            assert client.put("/v1/file", params={"key": key}, content=data).is_success
+            assert client.get("/v1/file", params={"key": key}).content == data
+        assert [one["key"] for one in client.get("/v1/files?prefix=").json()["files"]] == ["large", "small"]
+        assert client.delete("/v1/file?key=large").is_success
+    program.process.send_signal(signal.SIGTERM)
+    assert program.process.wait(30) == 0
+    before = len(program.log.read_text())
+    with pytest.raises(AssertionError, match="cannot be used with these settings"):
+        program.start(DOCK_STORE="s3://wic-test/elsewhere", **limited)
+    [said] = program.log.read_text()[before:].splitlines()
+    assert "AccessDenied" in said
 
 
 def test_a_bucket_serves_one_service_at_a_time(served, between, program_of):

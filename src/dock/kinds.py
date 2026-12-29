@@ -25,9 +25,11 @@ built above them, alike for every kind:
                                       the order of their keys, as they are found
     delete(key)                       remove a file; nothing when absent
     ready()                           nothing when the files can be reached
-    recover()                         finish or remove what a service that died
-                                      was in the middle of; called by the one
-                                      service of the store before anything else
+    recover()                         remove what a service that died left of
+                                      its own writes; called by the one service
+                                      of the store before anything else
+
+A kind changes no file but the one it is asked to write or delete.
 
 One key may be a file and the folder of others, whatever the kind and
 whatever came first.
@@ -41,9 +43,12 @@ ENAMETOOLONG for a name the kind cannot hold. Anything else is what the folder
 or the bucket raised (OSError, botocore's errors): a write is then not known to
 be stored, and leaves no partial file under the key."""
 
+import contextlib
 import errno
 import hashlib
+import heapq
 import http.client
+import json
 import logging
 import os
 import shutil
@@ -63,6 +68,7 @@ LONGEST = 1024  # bytes of the longest name S3 takes
 TRIES = 5  # times one read of an object's bytes is asked for in all, when its answer is cut while it is read
 WAIT = 1  # seconds waited after the first cut answer of a read; doubled after each one that follows
 INSIDE = ".self"  # in a folder that has the name of a file, that file; no key can end with it
+BESIDE = ".beside"  # the folder of the files whose key goes on after another file's
 
 log = logging.getLogger("dock")
 
@@ -76,17 +82,19 @@ class Changed(Exception):
 
 
 class Folder:
-    """A dock's files under one local folder, each key a path below it. The
-    file of a key that is also the folder of others is in that folder, as
-    INSIDE."""
+    """A dock's files under one local folder, each key a path below it. No
+    file is ever moved to make room for another. So the file of a key that is
+    a folder already is in that folder, as INSIDE, and the file of a key below
+    another file is under BESIDE, where every file is an INSIDE.
+
+    A linked folder is read when a key names it, and no list goes into it."""
 
     ahead = False  # whether a read waits so long that several are worth keeping in flight (dock.ahead)
 
     def __init__(self, root):
         self.root = Path(root)
+        self.beside, self.partial = self.root / BESIDE, self.root / ".local" / "partial"
         self._shaping = threading.Lock()  # held while folders and names appear or go
-        self._moves = 0  # files moved into the folder of their name, counted when one starts and when it ends
-        self._moved, self._moving = (self.root / ".local" / "moved" / name for name in ("file", "name"))
 
     def __repr__(self):
         return f"Folder({str(self.root)!r})"
@@ -94,22 +102,35 @@ class Folder:
     def _path(self, key):
         return self.root.joinpath(*key.split("/"))
 
+    def _path_beside(self, key):
+        return self.beside.joinpath(*key.split("/"), INSIDE)
+
     def write(self, key, source):
+        self.ready()  # gone, for example a disk no longer there: a new one would hide it
         try:
             if isinstance(source, bytes):
                 data = source
-                with tempfile.NamedTemporaryFile(dir=self.root, prefix=".partial-", delete=False) as out:
+                self.partial.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(dir=self.partial, delete=False) as out:
                     source = out.name
                     out.write(data)
             sync_file(source)
             with self._shaping:
-                path, made = self._path(key), []
+                path, other, made = self._path(key), self._path_beside(key), []
                 try:
-                    self._make_way(path.parent, made)
-                    target = path / INSIDE if path.is_dir() else path
+                    try:
+                        _make(path.parent, made)
+                        target = path / INSIDE if path.is_dir() else path
+                    except (FileExistsError, NotADirectoryError):  # below a file
+                        target, other = other, None
+                        _make(target.parent, made)
                     _into_place(source, target)
+                    if other is not None and _removed(other):  # what was above it is a file no more
+                        self._prune(other.parent)
                 except BaseException:
-                    self._prune(path.parent)
+                    for folder in reversed(made):
+                        with contextlib.suppress(OSError):
+                            folder.rmdir()
                     raise
         finally:
             if not isinstance(source, bytes):
@@ -117,78 +138,22 @@ class Folder:
         for folder in (target.parent, *(one.parent for one in reversed(made))):
             sync_folder(folder)
 
-    def _make_way(self, folder, made):
-        """Make the folder and those above it, moving each file that has the
-        name of one inside it. made: those that were not there."""
-        if folder.is_dir():
-            return
-        if folder == self.root:  # gone, for example a disk no longer there: a new one would hide it
-            raise NoDockFolder(f"{self.root} does not exist")
-        self._make_way(folder.parent, made)
-        if folder.exists():
-            self._move_inside(folder)
-        else:
-            folder.mkdir()
-        made.append(folder)
-
-    def _move_inside(self, path):
-        """Turn the file at path into a folder that holds it. A file and a
-        folder cannot trade a name in one step: what is under way is written
-        down first, so a stop in the middle is finished by recover()."""
-        self._moved.parent.mkdir(parents=True, exist_ok=True)
-        self._moving.write_text(path.relative_to(self.root).as_posix(), encoding="ascii")
-        sync_file(self._moving)
-        sync_folder(self._moving.parent)
-        self._moves += 1
-        try:
-            os.replace(path, self._moved)
-            sync_folder(self._moved.parent)
-            self._finish_move()
-        finally:
-            self._moves += 1
-
-    def _finish_move(self):
-        path = self._path(self._moving.read_text(encoding="ascii"))
-        if self._moved.exists():
-            try:
-                path.mkdir(exist_ok=True)
-            except OSError:
-                os.replace(self._moved, path)  # as it was
-                self._moving.unlink()
-                raise
-            os.replace(self._moved, path / INSIDE)
-            sync_folder(path)
-            sync_folder(path.parent)
-        self._moving.unlink()
-
     def recover(self):
-        for left in self.root.glob(".partial-*"):
+        for left in self.partial.glob("*"):
             left.unlink()
-        if self._moving.exists():
-            self._finish_move()
 
     def _asked(self, key, ask):
-        """ask(the path of the file under key), again when nothing is there
-        because the file was being moved."""
-        path, moves = self._path(key), self._moves
-        try:
-            return self._ask(path, ask)
-        except Absent:
-            if moves == self._moves and not moves % 2:
-                raise
-            with self._shaping:
-                return self._ask(path, ask)
-
-    @staticmethod
-    def _ask(path, ask):
-        try:
-            return ask(path / INSIDE if path.is_dir() else path)
-        except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
-            raise Absent(path) from None
-        except OSError as error:
-            if error.errno == errno.ENAMETOOLONG:
-                raise Absent(path) from None
-            raise
+        """ask(the path of the file under key)."""
+        path = self._path(key)
+        for one in (path, self._path_beside(key), path):  # again: it may have gone from one to the other meanwhile
+            try:
+                return ask(one / INSIDE if one.is_dir() else one)
+            except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+                continue
+            except OSError as error:
+                if error.errno != errno.ENAMETOOLONG:
+                    raise
+        raise Absent(key)
 
     def read(self, key, start=0, length=None):
         def read(path):
@@ -207,66 +172,86 @@ class Folder:
     def list(self, prefix):
         found = {}
         folder, slash, _ = prefix.rpartition("/")
-        for name, path, is_folder in self._entries(self._path(folder) if folder else self.root):
-            key = folder + slash + name
-            if not key.startswith(prefix):
-                continue
-            if is_folder:
-                if any(True for _ in self.walk(key)):  # one that holds no file is not there for a caller
-                    found[key] = None
-            elif (size := _size(path)) is not None:
-                found[key] = size
+        for root in (self.beside, self.root):
+            for name, path, is_folder in _entries(root / folder):
+                key = folder + slash + name
+                if not key.startswith(prefix):
+                    continue
+                if is_folder:
+                    if any(True for _ in self.walk(key)):  # one that holds no file is not there for a caller
+                        found[key] = None
+                elif (size := _size(path)) is not None:
+                    found[key] = size
         return found
-
-    def _entries(self, directory) -> list:
-        moves = self._moves
-        found = _entries(directory)
-        if moves == self._moves and not moves % 2:
-            return found
-        with self._shaping:  # a file was being moved: it may have been in neither place
-            return _entries(directory)
 
     def walk(self, prefix, after=""):
         folder, slash, _ = prefix.rpartition("/")
-        return self._walk(self._path(folder) if folder else self.root, folder + slash, prefix, after)
-
-    def _walk(self, directory, above, prefix, after):
-        for name, path, is_folder in sorted(self._entries(directory)):
-            key = above + name
-            if is_folder:
-                if key.startswith(prefix) and (key > after or after.startswith(key)):
-                    yield from self._walk(path, key, prefix, after)
-            elif key.startswith(prefix) and key > after and (size := _size(path)) is not None:
+        last = None
+        for key, size in heapq.merge(*(_walk(root / folder, folder + slash, prefix, after)
+                                       for root in (self.root, self.beside)), key=lambda one: one[0]):
+            if key != last:
                 yield key, size
+            last = key
 
     def delete(self, key):
-        path = self._path(key)
+        path, done = self._path(key), []
         with self._shaping:
-            try:
-                target = path / INSIDE if path.is_dir() else path
-                target.unlink()
-            except (FileNotFoundError, NotADirectoryError):
-                return
-            except OSError as error:
-                if error.errno == errno.ENAMETOOLONG:
-                    return
-                raise
-            self._prune(target.parent)
-        sync_folder(target.parent)
+            for target in (path / INSIDE if path.is_dir() else path, self._path_beside(key)):
+                if _removed(target):
+                    self._prune(target.parent)
+                    done.append(target.parent)
+        for folder in done:
+            while not folder.is_dir():  # it went too: that is a change of the one above
+                folder = folder.parent
+            sync_folder(folder)
 
     def _prune(self, folder):
         """Remove the folder and those above it that hold nothing any more."""
-        while folder != self.root:
+        while folder not in (self.root, self.beside) and not folder.is_symlink():
             try:
                 folder.rmdir()
             except OSError as error:
-                if error.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
+                if error.errno != errno.ENOENT:
                     return
             folder = folder.parent
 
     def ready(self):
         if not self.root.is_dir():
             raise NoDockFolder(f"{self.root} does not exist")
+
+
+def _make(folder, made):
+    """Make the folder and those above it. made: those that were not there."""
+    if folder.is_dir():
+        return
+    if folder.exists():
+        raise FileExistsError(folder)
+    _make(folder.parent, made)
+    folder.mkdir()
+    made.append(folder)
+
+
+def _removed(path) -> bool:
+    """Whether a file was there to remove."""
+    try:
+        path.unlink()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as error:
+        if error.errno == errno.ENAMETOOLONG:
+            return False
+        raise
+    return True
+
+
+def _walk(directory, above, prefix, after):
+    for name, path, is_folder in sorted(_entries(directory)):
+        key = above + name
+        if is_folder:
+            if not os.path.islink(path) and key.startswith(prefix) and (key > after or after.startswith(key)):
+                yield from _walk(path, key, prefix, after)
+        elif key.startswith(prefix) and key > after and (size := _size(path)) is not None:
+            yield key, size
 
 
 def _into_place(source, target):
@@ -326,18 +311,21 @@ def _version(found):
 
 
 class Bucket:
-    """A dock's files as keys under s3://bucket/prefix, which only the dock
-    writes. A file larger than part goes up in parts of that size, sent with
-    those of every other upload of this process (dock.transfers)."""
+    """A dock's files as keys under s3://bucket/prefix, where other programs
+    may have theirs. A file larger than part goes up in parts of that size,
+    sent with those of every other upload of this process (dock.transfers)."""
 
     ahead = True
 
-    def __init__(self, client, bucket, prefix, part=PART, sending=None, asking=None):
+    def __init__(self, client, bucket, prefix, part=PART, sending=None, asking=None, notes=None):
+        """notes: a folder of this machine's own, where the uploads in parts
+        under way are written down, so the next service knows which are its
+        own."""
         self.client, self.bucket, self.prefix, self.part = client, bucket, prefix.strip("/"), part
         self.sending = sending  # the Transfers its files go through; None: those of the whole process
         self.asking = asking or client  # what asks whether the bucket is there
+        self.notes = notes and Path(notes)
         self._left = []  # the uploads in parts that could not be given up
-        self._beginning, self._going = threading.Lock(), set()  # held while one begins; the numbers of those under way
 
     def __repr__(self):
         return f"Bucket(s3://{self.bucket}/{self.prefix})"
@@ -370,9 +358,7 @@ class Bucket:
     def _write_parts(self, key, source, size, sending):
         part = max(self.part, -(-size // PARTS))
         upload = {"Bucket": self.bucket, "Key": self.key(key)}
-        with self._beginning:
-            upload["UploadId"] = self.client.create_multipart_upload(**upload)["UploadId"]
-            self._going.add(upload["UploadId"])
+        upload["UploadId"] = self.client.create_multipart_upload(**upload)["UploadId"]
 
         def send(number):
             with open(source, "rb") as file:
@@ -381,15 +367,26 @@ class Bucket:
             return {"PartNumber": number, "ETag": self.client.upload_part(**upload, PartNumber=number, Body=body)["ETag"]}
 
         try:
+            self._write_down(upload)
             parts = sending.run(send, range(1, -(-size // part) + 1))
             self._complete(key, upload, parts)
         except BaseException:
             self._give_up(upload)
             raise
-        finally:
-            with self._beginning:
-                self._going.discard(upload["UploadId"])
-                self._give_up_unknown(upload["Key"])  # asked for twice, when the first answer never came
+        self._forget(upload)
+
+    def _note(self, upload) -> Path:
+        return self.notes / hashlib.sha256(upload["UploadId"].encode()).hexdigest()
+
+    def _write_down(self, upload):
+        if self.notes is not None:
+            self.notes.mkdir(parents=True, exist_ok=True)
+            self._note(upload).write_text(json.dumps(upload), encoding="utf-8")
+            sync_file(self._note(upload))
+
+    def _forget(self, upload):
+        if self.notes is not None:
+            self._note(upload).unlink(missing_ok=True)
 
     def _complete(self, key, upload, parts):
         from botocore.exceptions import ClientError
@@ -420,6 +417,8 @@ class Bucket:
             if not isinstance(error, ClientError) or _code(error) != "NoSuchUpload":
                 log.warning("the parts of %s stay in the bucket for now: %s", upload["Key"], error)
                 self._left.append(upload)
+                return
+        self._forget(upload)
 
     def _give_up_those_left(self):
         left, self._left = self._left, []
@@ -427,22 +426,18 @@ class Bucket:
             self._give_up(upload)
 
     def recover(self):
-        self._give_up_unknown(self.key(""))
-
-    def _give_up_unknown(self, prefix):
-        """Remove the uploads of names starting with prefix that this service
-        does not know of. Their parts stay in a bucket, paid for and shown by
-        no listing of files, until then."""
-        from botocore.exceptions import BotoCoreError, ClientError
-
-        try:
-            for page in self.client.get_paginator("list_multipart_uploads").paginate(Bucket=self.bucket, Prefix=prefix):
-                for one in page.get("Uploads") or []:
-                    if one["UploadId"] not in self._going and all(one["UploadId"] != left["UploadId"] for left in self._left):
-                        log.info("removing the parts of an upload of %s that was cut", one["Key"])
-                        self._give_up({"Bucket": self.bucket, "Key": one["Key"], "UploadId": one["UploadId"]})
-        except (BotoCoreError, ClientError, OSError) as error:  # keys that may not list uploads still make a dock
-            log.warning("the parts of cut uploads in the bucket cannot be listed: %s", error)
+        """The parts of an upload stay in a bucket, paid for and shown by no
+        listing of files, until it is completed or given up. Those of another
+        program look the same, so only the uploads written down are given up."""
+        for note in sorted(self.notes.glob("*")) if self.notes is not None else ():
+            try:
+                upload = json.loads(note.read_text(encoding="utf-8"))
+                upload = {name: upload[name] for name in ("Bucket", "Key", "UploadId")}
+            except (ValueError, KeyError, TypeError):
+                note.unlink()  # cut while it was written: before any part was sent
+                continue
+            log.info("removing the parts of %s, whose upload was cut", upload["Key"])
+            self._give_up(upload)
 
     def _get(self, key, span):
         """The bytes and ETag of the answer to a get of key. An answer cut

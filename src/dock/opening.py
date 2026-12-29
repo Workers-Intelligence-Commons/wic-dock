@@ -112,8 +112,9 @@ def open_store(environ=None, env_file=".env") -> Store:
     elif parsed.scheme == "s3" and parsed.netloc:
         prefix = parsed.path.strip("/")
         settings = s3_settings(environ, env_file)
-        kind = Bucket(s3_client(settings), parsed.netloc, prefix, asking=s3_client(settings, once=True))
         own = default_cache() / parsed.netloc / (prefix or "_")
+        kind = Bucket(s3_client(settings), parsed.netloc, prefix, asking=s3_client(settings, once=True),
+                      notes=own / "uploads")
         store = Store(kind, own / "incoming", Claim(kind, own, _stop), record_max)
     else:
         raise DockSettingError(f"{STORE} is file:///path or s3://bucket/prefix, not {url!r}")

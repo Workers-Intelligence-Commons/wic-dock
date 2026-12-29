@@ -196,9 +196,9 @@ def test_readers_and_writers_of_one_key_only_ever_see_whole_files(dock):
 
 def test_a_damaged_file_is_refused(dock):
     dock.put("file", TEXT)
-    data = bytearray(dock.kind.read("file.zst")[0])
+    data = bytearray(dock.kind.read("file!.zst")[0])
     data[:4] = b"none"  # what zstd knows a frame by
-    dock.kind.write("file.zst", bytes(data))
+    dock.kind.write("file!.zst", bytes(data))
     assert code(dock.get("file", **{"Accept-Encoding": "identity"})) == "corrupt"
     dock.client.put("/v1/record", params={"key": "record"}, json={"id": "one"})
     dock.kind.write("record", dock.kind.read("record")[0].replace(b"one", b"two"))

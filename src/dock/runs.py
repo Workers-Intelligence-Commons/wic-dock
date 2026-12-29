@@ -1,7 +1,7 @@
 """The logs of runs, runs/<run>/<name>, over a Store.
 
-A file written whole is <name>.zst. A file that lines are added to is a folder
-of parts, <name>/, each compressed. A part holds entries, each a line
+A file written whole is stored as any other. A file that lines are added to is
+a folder of parts, <name>/, each compressed. A part holds entries, each a line
 
     <time> <number> <length> <writer>
 
@@ -38,14 +38,14 @@ from .errors import CorruptFile, Invalid, MissingFile, MixedRecord, OutOfSequenc
 from .kinds import Absent, Changed
 from .names import NAME
 from .store import Kept
-from .stored import PACKED
+from .stored import OLD, PACKED
 from .transfers import PIECE, downloads
 
 RUNS = "runs/"
 OPEN = ".open"
 OPENED = "."  # stands for a plain file's lines where a writer is named, which no writer can be
-MERGED = re.compile(r"[0-9]{20}-[0-9]{20}\.zst")
-PART = re.compile(r"[0-9]{20}-([0-9]{20}|[0-9a-f]+-[0-9]{10,})\.zst")
+MERGED = re.compile(r"[0-9]{20}-[0-9]{20}!?\.zst")
+PART = re.compile(r"[0-9]{20}-([0-9]{20}|[0-9a-f]+-[0-9]{10,})!?\.zst")
 SMALL = 1 << 20  # stored bytes of a part read in one request, without looking for its seek table first
 WHOLE = 8 << 20  # original bytes of a part kept whole in memory while it is read
 MERGE = 256  # parts of one request each, merged once there are so many
@@ -122,14 +122,14 @@ class Runs:
 
     def files(self, run) -> list[str]:
         prefix, found = f"{RUNS}{run}/", set()
-        for key in self.kind.list(prefix):
+        for key, size in self.kind.list(prefix).items():
             name = key[len(prefix):]
             if name.endswith("/"):
                 if not any(PART.fullmatch(part, len(key)) for part, _ in self.kind.walk(key)):
                     continue  # a folder of files, not of lines
                 name = name[:-1]
-            elif name.endswith(PACKED):
-                name = name.removesuffix(PACKED)
+            elif self.store.is_packed(key, size):
+                name = name.removesuffix(PACKED if name.endswith(PACKED) else OLD)
             else:
                 name = name.removesuffix(OPEN)
             if NAME.fullmatch(name):
@@ -303,7 +303,7 @@ class Runs:
         with self._lock(folder):
             if self._file(folder) is not None:
                 raise MixedRecord(f"lines were added to the file {name} of run {run}: it cannot be written whole")
-            self.store.place(folder[:-1] + PACKED, gathered.path("packed"))
+            self.store.replace(folder[:-1], gathered.path("packed"))
 
     def append(self, run, name, writer, sequence, gathered):
         """Add the lines gathered, unless this request of the writer's was
@@ -424,7 +424,7 @@ class Runs:
         """The original bytes of a part, None when they are too many to be
         held at once."""
         data = self.kind.read(name)[0]
-        if not name.endswith(PACKED):
+        if not name.endswith(OLD):
             return data
         try:
             table = blocks.SeekTable.parse(data)

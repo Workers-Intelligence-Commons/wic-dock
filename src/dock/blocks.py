@@ -18,10 +18,10 @@ says which compressed bytes hold a range.
 
 import bisect
 import io
+import itertools
 import struct
 from array import array
 from compression import zstd
-from itertools import accumulate
 
 FRAME = 1 << 20  # original bytes per frame: the unit a range read decompresses
 LEVEL = 3  # zstd's own default
@@ -103,8 +103,8 @@ class SeekTable:
     def __init__(self, sizes):
         """sizes: the compressed then the original size of each frame, one
         after the other."""
-        self.stored = array("Q", accumulate(sizes[0::2], initial=0))
-        self.original = array("Q", accumulate(sizes[1::2], initial=0))
+        self.stored = array("Q", itertools.accumulate(sizes[0::2], initial=0))
+        self.original = array("Q", itertools.accumulate(sizes[1::2], initial=0))
 
     @property
     def count(self) -> int:
@@ -114,6 +114,13 @@ class SeekTable:
     def size(self) -> int:
         """The original bytes' length."""
         return self.original[-1]
+
+    def is_of_a_writer(self, length) -> bool:
+        """Whether it can be the table of a file of that length that Writer
+        made: nothing beside its frames, and each of FRAME bytes but the last."""
+        sizes = [after - before for before, after in itertools.pairwise(self.original)]
+        return (self.stored[-1] + self.tail(self.count) == length and all(size == FRAME for size in sizes[:-1])
+                and all(0 < size <= FRAME for size in sizes[-1:]))
 
     @staticmethod
     def tail(frames: int) -> int:

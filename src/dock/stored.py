@@ -8,29 +8,30 @@ from .errors import CorruptFile
 from .kinds import Changed
 from .transfers import PIECE, downloads
 
-PACKED = ".zst"  # the end of the name of a file kept compressed
+PACKED = "!.zst"  # the end of the name of a file kept compressed, which no key can have
+OLD = ".zst"  # what it was before: a key can end so too, so the file itself says which it is (dock.store)
 TAIL = 64 << 10  # bytes read at a compressed file's end for its seek table: the whole table up to 8,000 frames
 
 
 class Stored:
     def __init__(self, kind, name, packed=None):
         """The file a kind holds under name now, compressed when packed, or
-        when name says so. Absent, or CorruptFile when it is not in its
-        format."""
+        when packed is None and name says so. Absent, or CorruptFile when it
+        is not in its format."""
         self.kind, self.name = kind, name
-        self.packed = name.endswith(PACKED) if packed is None else packed
+        self.packed = name.endswith(OLD) if packed is None else packed
         self.stored, self.version = kind.look(name)
         self._end = b""  # the file's last bytes, once read for its seek table
 
     @functools.cached_property
     def table(self) -> blocks.SeekTable:
+        def end(length):
+            read = self.raw(max(0, self.stored - length), length)
+            self._end = self._end or read
+            return read
+
         try:
-            self._end = self.raw(max(0, self.stored - TAIL), TAIL)
-            table = blocks.SeekTable.parse(self._end)
-            if isinstance(table, int):
-                if table > self.stored:
-                    raise blocks.BadTable("shorter than its seek table")
-                table = blocks.SeekTable.parse(self.raw(self.stored - table, table))
+            table = _table(end, self.stored)
             if table.stored[-1] + table.tail(table.count) != self.stored:
                 raise blocks.BadTable("not the length its seek table says")
         except blocks.BadTable as error:
@@ -61,6 +62,14 @@ class Stored:
         if len(data) != length:
             raise CorruptFile(f"{self.name}: ends before its {self.stored} bytes")
         return data
+
+    def is_of_a_writer(self) -> bool:
+        """Whether the file is, to all appearances, one dock.blocks.Writer
+        made."""
+        try:
+            return self.table.is_of_a_writer(self.stored)
+        except CorruptFile:
+            return False
 
     def frame(self, number, data) -> bytes:
         """The original bytes of a frame whose stored bytes are data."""
@@ -100,6 +109,26 @@ class Stored:
                and table.stored[last + 2] - table.stored[first] <= size):
             last += 1
         return table.original[last + 1]
+
+
+def _table(end, size) -> blocks.SeekTable:
+    """The table of a file of size bytes. end(length): its last bytes.
+    BadTable without one."""
+    table = blocks.SeekTable.parse(end(TAIL))
+    if isinstance(table, int):
+        if table > size:
+            raise blocks.BadTable("shorter than its seek table")
+        table = blocks.SeekTable.parse(end(table))
+    return table
+
+
+def looks_packed(kind, name, size) -> bool:
+    """Stored.is_of_a_writer of the file of that size under name, for one
+    request. Absent."""
+    try:
+        return _table(lambda length: kind.read(name, -length)[0], size).is_of_a_writer(size)
+    except blocks.BadTable:
+        return False
 
 
 def _in_pieces(kind, fetch, cut, start, end):

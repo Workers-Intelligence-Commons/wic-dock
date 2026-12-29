@@ -29,14 +29,14 @@ class Served:
     """The service in this process, over the files of one kind. client asks
     it with a token, anyone without."""
 
-    limits, waits = {}, {}  # what a test sets, then restarts
+    limits, waits, claim = {}, {}, None  # what a test sets, then restarts
 
     def __init__(self, kind, folder):
         self.kind, self.folder, self.server = kind, folder, None
         self.start()
 
     def start(self):
-        self.store = Store(self.kind, self.folder)
+        self.store = Store(self.kind, self.folder, self.claim and self.claim())
         self.store.open()
         listening = socket.create_server(("127.0.0.1", 0))
         self.url = f"http://127.0.0.1:{listening.getsockname()[1]}"

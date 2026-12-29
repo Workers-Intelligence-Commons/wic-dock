@@ -2,24 +2,27 @@
 them, read them as they were when found, and put each in place whole or not at
 all.
 
-A file is stored under its key, or compressed under its key and .zst when that
-is smaller (dock.blocks). A key that itself ends in .zst is always kept
-compressed, so the two never stand for one another. Docks filled before this
-service kept one that does not shrink as it is: those are found and stored
-again when such a dock is first opened, and the store's format is then written
-down in it."""
+A file is stored under its key, or compressed under its key and !.zst when
+that is smaller (dock.blocks). No key can end so. A key that ends in .zst is
+always kept compressed.
+
+Earlier versions ended the name of a compressed file in .zst alone, as the key
+of a file kept as it is can end too. Such a file says which of the two it is
+when it is found or listed: compressed when it has all that dock.blocks gives a
+file, and else the file of the key its name is. Nothing is changed in a store
+but what a request changes."""
 
 import contextlib
 import errno
 import hashlib
 import heapq
+import itertools
 import logging
 import re
 import shutil
 import tempfile
 import threading
 from collections import OrderedDict
-from compression import zstd
 from pathlib import Path
 
 from . import blocks, records
@@ -29,20 +32,19 @@ from .errors import (CorruptFile, DigestMismatch, DockSettingError, Invalid, Mis
 from .files import lock_file, unlock_file
 from .kinds import Absent, Changed
 from .names import KEY, NAME, PLAIN_NAME
-from .stored import PACKED, Stored
+from .stored import OLD, PACKED, Stored, looks_packed
 from .transfers import PIECE, downloads
 
 CONTENTS = "cache/files/"  # where the files named by their content are
 CONTENT = re.compile(f"{CONTENTS}([0-9a-f]{{64}})")
-FORMAT, FORMAT_NOW = ".dock-format", b"2\n"  # the name says no key: 2 is a store where every name ending in .zst is a
-# compressed file's
+TOLD = 200_000  # names from before the mark, known to be of a compressed file or not
+LISTED = 256  # names taken at once from a list, whose files are looked at together
 FRAMES_KEPT = 64  # original frames kept in memory for the ranges that follow (about 64 MB)
 TABLES_KEPT = 4_000_000  # frames whose places in their files are kept in memory (about 64 MB)
 CHECKED = 4096  # results known to match their sha256
 RECORD_MAX = 32 << 20  # bytes of a record as it is stored
 RESULT_HEAD = re.compile(rb"([0-9a-f]{64}) ([^\n]*)\n")
 PREFIX = re.compile(f"({PLAIN_NAME}/)*({PLAIN_NAME})?")  # how a key may start
-ZSTD = b"\x28\xb5\x2f\xfd"  # the first bytes of a zstd file
 
 log = logging.getLogger("dock")
 
@@ -132,12 +134,12 @@ class Store:
         self._locks = [threading.Lock() for _ in range(256)]
         self._tables, self._frames = Kept(TABLES_KEPT, lambda table: table.count + 100), Kept(FRAMES_KEPT)
         self._ahead, self._checked = Ahead(), Kept(CHECKED)
-        self._as_they_are = set()  # names ending in .zst whose file is not a compressed one, in an older store
+        self._told, self._said = Kept(TOLD), Kept(TOLD)
         self._lock = None
 
     def open(self):
-        """Take the store for this process, and remove or finish what an
-        earlier one was in the middle of when it stopped."""
+        """Take the store for this process, and remove what an earlier one
+        was in the middle of writing when it stopped."""
         self.kind.ready()
         self.folder.mkdir(parents=True, exist_ok=True)
         self._lock = lock_file(self.folder.with_name(f"{self.folder.name}.lock"))
@@ -149,7 +151,6 @@ class Store:
             for left in self.folder.iterdir():
                 left.unlink()
             self.kind.recover()
-            self._bring_up_to_date()
         except BaseException:
             self.close()
             raise
@@ -177,70 +178,46 @@ class Store:
         if self.claim is not None and not self.claim.held():
             raise Unavailable("the dock could not make sure that it alone writes in its store")
 
-    # A store filled before this service
+    # Names that end in .zst, from before the service marked those of its compressed files
 
-    def _bring_up_to_date(self):
-        try:
-            found = self.kind.read(FORMAT)[0]
-        except Absent:
-            found = b""
-        if found == FORMAT_NOW:
-            return
-        if found:
-            raise DockSettingError(f"the store says it has the format {found[:20]!r}, which this version of the dock "
-                                   f"does not know")
-        names = [name for name, _ in self.kind.walk("") if name.endswith(PACKED) and KEY.fullmatch(name)]
-        if names:
-            log.info("the store was filled before this version of the dock: looking at %d files once", len(names))
-        asked = downloads().in_order(self._is_as_it_is, names) if self.kind.ahead else map(self._is_as_it_is, names)
-        self._as_they_are = {name for name, as_it_is in zip(names, asked) if as_it_is}
-        try:
-            for name in sorted(self._as_they_are):
-                self._store_again(name)
-            self.kind.write(FORMAT, FORMAT_NOW)
-        except Exception:  # each is still read, and listed under its key; the next start tries again
-            log.exception("%d files of the store could not be stored again", len(self._as_they_are))
+    def is_packed(self, name, size) -> bool:
+        """Whether the file stored under name is the compressed one of a key,
+        and not the own file of the key name is."""
+        if name.endswith(PACKED) or not name.endswith(OLD):
+            return name.endswith(PACKED)
+        told = self._told.get(name)
+        if told is None or told[0] != size:
+            try:
+                told = size, looks_packed(self.kind, name, size)
+            except Absent:
+                return False
+            self._told.put(name, told)
+        return told[1]
 
-    def _is_as_it_is(self, name) -> bool:
-        """Whether the file stored under a name ending in .zst is that key's
-        own, stored as it is, and not the compressed file of the key before the
-        .zst. A compressed file that lost its end is still that key's."""
+    def _old(self, name) -> Stored:
+        """The file under a name that ends in .zst and has no mark, as what it
+        is: compressed, or the own file of the key name is. When it is not
+        certain to be compressed it is its own. Absent, Changed."""
+        stored = Stored(self.kind, name, packed=True)
+        stored.packed = self._tables.get((name, stored.version)) is not None or stored.is_of_a_writer()
+        if stored.packed:
+            self._tabled(stored)
+        return stored
+
+    def _is_of(self, key, name) -> bool:
+        """Whether the file under name, one of _names(key), is key's."""
+        if name.endswith(PACKED) or not name.endswith(OLD):
+            return True
         try:
-            Stored(self.kind, name).table
-            return False
+            return self._old(name).packed == (name != key)
         except (Absent, Changed):
             return False
-        except CorruptFile:
-            pass
-        found = Stored(self.kind, name, packed=False)
-        if found.raw(0, len(ZSTD)) != ZSTD:
-            return True
-        try:  # packed by its writer, so whole, and not cut in the frames of a compressed file
-            if zstd.get_frame_info(found.raw(0, 32)).decompressed_size == blocks.FRAME:
-                return False
-            reader = zstd.ZstdDecompressor()
-            for piece in found.pieces():
-                while piece:
-                    if reader.eof:
-                        reader = zstd.ZstdDecompressor()
-                    reader.decompress(piece, max_length=PIECE)
-                    while not reader.eof and not reader.needs_input:
-                        reader.decompress(b"", max_length=PIECE)
-                    piece = reader.unused_data if reader.eof else b""
-            return reader.eof
-        except zstd.ZstdError:
-            return False
 
-    def _store_again(self, name):
-        """Store the file of a key ending in .zst, kept as it is under that
-        name, as this service stores it."""
-        with self.gather(plain=False) as gathered:
-            for piece in Stored(self.kind, name, packed=False).pieces():
-                gathered.write(piece)
-            gathered.close()
-            self.place(name + PACKED, gathered.path("packed"))
-        self.kind.delete(name)
-        self._as_they_are.discard(name)
+    @staticmethod
+    def _names(key) -> tuple[str, str, str]:
+        """The names the file of key can be stored under, the one that is read
+        first when a stop left two."""
+        return key + PACKED, key + OLD, key
 
     # Finding
 
@@ -248,35 +225,50 @@ class Store:
         """The first limit files whose key starts with prefix and sorts after
         `after`, and what the next page asks after."""
         found = []
-        for key, size in self._keys(prefix, after) if PREFIX.fullmatch(prefix) else ():
+        for key, size in self._keys(prefix, after, min(limit + 1, LISTED)) if PREFIX.fullmatch(prefix) else ():
             if len(found) == limit:
                 return found, found[-1]["key"]
             found.append({"key": key, "stored_bytes": size})
         return found, None
 
-    def _keys(self, prefix, after):
+    def _found(self, prefix, after, many):
+        """(name, size, whether it is a compressed file's) of the names in a
+        store, many of them looked at together."""
+        for names in itertools.batched(self.kind.walk(prefix, after if KEY.fullmatch(after) else ""), many):
+            yield from ((*one, packed) for one, packed in zip(names, self.are_packed(names)))
+
+    def are_packed(self, names) -> list[bool]:
+        """is_packed for each (name, size), several asked at once of a kind
+        that waits."""
+        asked = [one for one in names if one[0].endswith(OLD) and not one[0].endswith(PACKED)]
+        if self.kind.ahead and len(asked) > 1:
+            for _ in downloads().in_order(lambda one: self.is_packed(*one), asked):
+                pass
+        return [self.is_packed(*one) for one in names]
+
+    def _keys(self, prefix, after, many=LISTED):
         """(key, stored size) in the order of the keys. The kind gives the
-        names files are stored under in theirs, where a name's .zst can put
-        it after longer ones: a.zst comes after a-b and a.json. A key waits
-        here until no smaller one can still come: only a start of the name
-        now read can be one."""
+        names files are stored under in theirs, where an old name's .zst can
+        put it after longer ones: a.zst comes after a-b and a.json. A key
+        waits here until no smaller one can still come: only a start of the
+        name now read can be one."""
         waiting = []
-        for name, size in self.kind.walk(prefix, after if KEY.fullmatch(after) else ""):
+        for name, size, packed in self._found(prefix, after, many):
             smaller = [name[:i] for i, character in enumerate(name)
-                       if character in "-." and name[:i] + PACKED >= name]
+                       if character in "-." and name[:i] + OLD >= name]
             while waiting and not any(start <= waiting[0][0] for start in smaller):
                 yield self._next(waiting)
-            packed = name.endswith(PACKED) and name not in self._as_they_are
-            key = name.removesuffix(PACKED) if packed else name
+            marked = name.endswith(PACKED)
+            key = name.removesuffix(PACKED if marked else OLD) if packed else name
             if KEY.fullmatch(key) and key.startswith(prefix) and key > after:
-                heapq.heappush(waiting, (key, not packed, size))
+                heapq.heappush(waiting, (key, not marked, not packed, size))
         while waiting:
             yield self._next(waiting)
 
     @staticmethod
     def _next(waiting):
-        key, _, size = heapq.heappop(waiting)
-        while waiting and waiting[0][0] == key:  # both names, while a file is replaced: the compressed one is read
+        key, *_, size = heapq.heappop(waiting)
+        while waiting and waiting[0][0] == key:  # several names, while a file is replaced: as _names has them
             heapq.heappop(waiting)
         return key, size
 
@@ -289,22 +281,24 @@ class Store:
     def find(self, key) -> Stored:
         """The file under key now. MissingFile without one."""
         for _ in range(5):
-            # the compressed name again after the plain one: a file replaced meanwhile may have gone from one to the
-            # other
-            names = (key + PACKED,) if key.endswith(PACKED) else (key + PACKED, key, key + PACKED)
-            for name in names:
-                if name in self._as_they_are:
-                    continue
+            lone = None
+            # the first name again after the last: a file replaced meanwhile may have gone from one to the other
+            for name in (*self._names(key), key + PACKED):
                 try:
-                    return self.named(name)
+                    if name.endswith(PACKED) or not name.endswith(OLD):
+                        return self.named(name)
+                    found = self._old(name)
+                    if found.packed == (name != key):
+                        return found
+                    lone = name
                 except Absent:
                     continue
                 except Changed:
                     break
             else:
-                if key in self._as_they_are:
-                    with contextlib.suppress(Absent):
-                        return Stored(self.kind, key, packed=False)
+                if lone == key + OLD:
+                    self._say(f"{key} is not on the dock. {lone} is, as a file of its own: if an earlier version of the "
+                              f"dock had compressed {key}, that is what is left of it")
                 raise MissingFile(f"{key} is not on the dock")
         raise Unavailable(f"{key} is replaced again and again")
 
@@ -312,12 +306,23 @@ class Store:
         """The file stored under that very name. Absent, Changed."""
         stored = Stored(self.kind, name)
         if stored.packed:
-            table = self._tables.get((name, stored.version))
-            if table is None:
-                self._tables.put((name, stored.version), stored.table)
-            else:
-                stored.table = table
+            self._tabled(stored)
         return stored
+
+    def _tabled(self, stored):
+        """Give the file its table, kept from the last time it was read."""
+        table = self._tables.get((stored.name, stored.version))
+        if table is None:
+            self._tables.put((stored.name, stored.version), stored.table)
+        else:
+            stored.table = table
+
+    def _say(self, message):
+        """Refuse for want of a file, and write it once for who runs the dock."""
+        if self._said.get(message) is None:
+            self._said.put(message, True)
+            log.warning(message)
+        raise MissingFile(message)
 
     def part(self, stored, start, end):
         """The original bytes of a file from start to end, for a reader that
@@ -371,19 +376,23 @@ class Store:
         for said in (sha256, CONTENT.fullmatch(key) and key.removeprefix(CONTENTS)):
             if said and found != said:
                 raise DigestMismatch(f"the {gathered.bytes} bytes received have the sha256 {found}, not {said}")
-        packed = key.endswith(PACKED) or gathered.stored < gathered.bytes
+        packed = key.endswith(OLD) or gathered.stored < gathered.bytes
         name = key + PACKED if packed else key
         with self._lock_of(key):  # two writers must not each remove the other's name
-            if name in self._as_they_are:  # another key's file is there
-                self._store_again(name)
             self.place(name, gathered.path("packed" if packed else "plain"))
             self._remove_other(key, name)
         return {"key": key, "sha256": found, "bytes": gathered.bytes}
 
+    def replace(self, key, path):
+        """Put the compressed file at path in place under key."""
+        with self._lock_of(key):
+            self.place(key + PACKED, path)
+            self._remove_other(key, key + PACKED)
+
     def _lock_of(self, key):
         """The same for the keys whose files can take the same names."""
-        while key.endswith(PACKED):
-            key = key.removesuffix(PACKED)
+        while key.endswith(OLD):
+            key = key.removesuffix(OLD)
         return self._locks[hash(key) % len(self._locks)]
 
     def place(self, name, path):
@@ -398,11 +407,9 @@ class Store:
 
     def _remove_other(self, key, name=None):
         """Remove the file of key from every name but the one given."""
-        for other in (key + PACKED, key):
-            if other == name or (other in self._as_they_are) != (other == key and key.endswith(PACKED)):
-                continue
-            self.kind.delete(other)
-            self._as_they_are.discard(other)
+        for other in self._names(key):
+            if other != name and self._is_of(key, other):
+                self.kind.delete(other)
 
     def delete(self, key):
         with self._lock_of(key):

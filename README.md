@@ -88,10 +88,19 @@ port, the folder and its user, the domain.
 
 ### A bucket
 
-The service must be the only one to write under the prefix, or in the whole
-bucket when no prefix is given: when it starts, it removes the uploads in parts
-that were left there unfinished. Its keys need to read, write, delete and list
-files, and to list and abort uploads in parts.
+Its keys need to read, write, delete and list files, and to abort uploads in
+parts. They can be limited to the prefix.
+
+The bucket may hold files of other programs. The service changes or removes a
+file only when a request names its key, and it lists and gives, as its own, any
+file under the prefix whose name is a key. Give it a prefix of its own to keep
+the two apart.
+
+A service that is killed gives up its unfinished uploads when it next starts on
+the same machine, with the same cache folder (`~/.cache/dock`, or the one in
+`XDG_CACHE_HOME`). It cannot tell its own from those of other programs
+otherwise, and leaves them. Set a rule on the bucket that aborts incomplete
+uploads after a few days: their parts take room that no list of files shows.
 
 One service runs on a store at a time, and a second one refuses to start. On a
 bucket it knows that from the file `.dock-service`, which needs a store that
@@ -171,8 +180,22 @@ git pull
 docker compose up -d --build --wait
 ```
 
-A dock filled by an earlier version is opened as it is. `Service-Version`, in
-the answer of `/v1/health`, says which version runs.
+A dock filled by an earlier version is opened as it is, and opening it changes
+none of its files. A name that ends in `.zst` there is either a file that
+version compressed, or one it was given under that very name. The service looks
+at the end of such a file the first time it finds or lists it, one request each
+on a bucket, so the first list of many is slower. When it cannot be sure that
+the dock compressed the file, it gives it as it is, under the name it has, and
+the log says so when the shorter name is asked for.
+
+Version 0.1.0 can open the dock again. It gives what it had stored, the files
+stored since that were not compressed, and all the lines of runs. It answers
+`not_found` for the files compressed since, whose names end in `!.zst`, and, in
+a folder, for those stored since when one key goes on after another, such as `a`
+and `a/b`. Write nothing with it: a key could then have two files, and this
+version would give the older one.
+
+`Service-Version`, in the answer of `/v1/health`, says which version runs.
 
 ## How the code is cut
 

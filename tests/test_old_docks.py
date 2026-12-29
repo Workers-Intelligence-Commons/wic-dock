@@ -12,7 +12,6 @@ import pytest
 
 from dock import blocks
 from dock.kinds import Bucket
-from dock.store import FORMAT, FORMAT_NOW
 
 HERE = Path(__file__).parent / "old_docks"
 
@@ -40,7 +39,6 @@ def lay(kind, files):
 def empty(dock):
     """The store as if no service had opened it."""
     dock.stop()
-    dock.kind.delete(FORMAT)
 
 
 def listed(client) -> list[str]:
@@ -115,55 +113,6 @@ def test_the_program_opens_an_old_dock(program):
         packed.extractall(program.folder / "dock")
     with httpx.Client(base_url=program.start().url) as client:
         check(client, given)
-
-
-def test_a_file_an_old_dock_could_not_be_brought_up_to_date_with_is_still_itself(dock, monkeypatch):
-    """No room to store the files again: they are read, listed and replaced under their own keys all the same."""
-    empty(dock)
-    lay(dock.kind, {"a/data.zst": b"not compressed", "a/plain": b"x", "a/text.zst": blocks.compressed(b"line\n" * 500)})
-    real = dock.kind.write
-
-    def full(name, source):
-        if name.endswith(".zst.zst"):
-            raise OSError(28, "No space left on device")
-        real(name, source)
-
-    monkeypatch.setattr(dock.kind, "write", full)
-    dock.start()
-    wanted = {"a/data.zst": b"not compressed", "a/plain": b"x", "a/text": b"line\n" * 500}
-    for _ in range(2):
-        assert listed(dock.anyone) == sorted(wanted)
-        for key, data in wanted.items():
-            assert dock.get(key).content == data
-        assert dock.get("a/data").status_code == 404
-        # the key whose compressed file would take that name: refused rather than put in its place
-        assert dock.put("a/data", b"line\n" * 500).status_code == 503
-        assert dock.get("a/data.zst").content == b"not compressed"
-        dock.restart()
-    monkeypatch.undo()
-    assert dock.put("a/data", b"line\n" * 500).status_code == 200
-    wanted["a/data"] = b"line\n" * 500
-    dock.restart()
-    assert listed(dock.anyone) == sorted(wanted) and dock.kind.read(FORMAT)[0] == FORMAT_NOW
-    assert {key: dock.get(key).content for key in wanted} == wanted
-
-
-def test_a_damaged_compressed_file_is_not_taken_for_another_keys(dock):
-    empty(dock)
-    text = blocks.compressed(b"".join(b"line %d\n" % n for n in range(400_000)))  # several frames
-    lay(dock.kind, {"cut": b"x", "large.zst": text[:-100], "small.zst": blocks.compressed(b"line\n" * 500)[:-3],
-                    "in-a-frame.zst": text[:100_000]})
-    dock.start()
-    assert listed(dock.anyone) == ["cut", "in-a-frame", "large", "small"]
-    for key in ("in-a-frame", "large", "small"):
-        assert dock.get(key).json()["code"] == "corrupt"
-        assert dock.get(f"{key}.zst").status_code == 404
-
-
-def test_a_store_of_a_format_to_come_is_refused(program):
-    (program.folder / "dock" / FORMAT).write_bytes(b"3\n")
-    with pytest.raises(AssertionError, match="does not know"):
-        program.start()
 
 
 def test_a_zip_of_an_old_dock_holds_what_its_maker_lists():
