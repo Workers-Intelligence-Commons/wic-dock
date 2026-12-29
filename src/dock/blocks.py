@@ -19,7 +19,9 @@ says which compressed bytes hold a range.
 import bisect
 import io
 import struct
+from array import array
 from compression import zstd
+from itertools import accumulate
 
 FRAME = 1 << 20  # original bytes per frame: the unit a range read decompresses
 LEVEL = 3  # zstd's own default
@@ -30,6 +32,10 @@ FOOTER = 9  # number of frames (4 bytes), descriptor (1), magic (4)
 
 class BadTable(ValueError):
     """The end of a file is not a seek table this module writes."""
+
+
+class BadFrame(ValueError):
+    """A frame does not hold what its file's table says."""
 
 
 class Writer:
@@ -76,19 +82,36 @@ def compressed(data: bytes) -> bytes:
     return out.getvalue()
 
 
+def frame(data, size) -> bytes:
+    """The original bytes of one frame, which its table says are size bytes.
+    BadFrame when they are not, found without decompressing more than that."""
+    reader = zstd.ZstdDecompressor()
+    try:
+        original = reader.decompress(data, max_length=size + 1)
+    except zstd.ZstdError as error:
+        raise BadFrame(f"not zstd: {error}") from None
+    if len(original) != size or not reader.eof:
+        raise BadFrame(f"not the {size} bytes its table says")
+    return original
+
+
 class SeekTable:
-    """Where each frame of a seekable zstd file lies: its compressed bytes
-    and the original bytes it holds."""
+    """Where each frame of a seekable zstd file starts, in the file (stored)
+    and in the original bytes (original), and after the last one, where they
+    end."""
 
     def __init__(self, sizes):
-        self.sizes = sizes  # (compressed, original) per frame
-        self.stored, self.original = [0], [0]  # where each frame starts, in the file and in the original bytes
-        for stored, original in sizes:
-            self.stored.append(self.stored[-1] + stored)
-            self.original.append(self.original[-1] + original)
+        """sizes: the compressed then the original size of each frame, one
+        after the other."""
+        self.stored = array("Q", accumulate(sizes[0::2], initial=0))
+        self.original = array("Q", accumulate(sizes[1::2], initial=0))
 
     @property
-    def size(self):
+    def count(self) -> int:
+        return len(self.stored) - 1
+
+    @property
+    def size(self) -> int:
         """The original bytes' length."""
         return self.original[-1]
 
@@ -113,8 +136,7 @@ class SeekTable:
         skippable, length = struct.unpack("<II", end[-need:][:8])
         if skippable != SKIPPABLE or length != need - 8:
             raise BadTable("the seek table's frame is not whole")
-        body = end[-need + 8:-FOOTER]
-        return cls([struct.unpack_from("<II", body, 8 * i) for i in range(frames)])
+        return cls(struct.unpack(f"<{2 * frames}I", end[len(end) - need + 8:-FOOTER]))
 
     def frames(self, start: int, length: int) -> range:
         """The frames holding original bytes [start, start + length)."""

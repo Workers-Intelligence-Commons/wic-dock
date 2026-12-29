@@ -36,6 +36,14 @@ class OutOfSequence(DockError):
     code, status = "out_of_sequence", 409
 
 
+class RecordTooLarge(DockError):
+    code, status = "record_too_large", 413
+
+
+class FileTooLarge(DockError):
+    code, status = "file_too_large", 413
+
+
 class RangeNotSatisfiable(DockError):
     code, status = "range_not_satisfiable", 416
 
@@ -48,10 +56,20 @@ class DigestMismatch(DockError):
     code, status = "digest_mismatch", 422
 
 
+class HeadersTooLarge(DockError):
+    code, status = "headers_too_large", 431
+
+
 class CorruptFile(DockError):
     """A stored file no longer matches what was stored."""
 
     code, status = "corrupt", 500
+
+
+class Busy(DockError):
+    """As many requests as the dock takes at once are under way."""
+
+    code, status = "busy", 503
 
 
 class Unavailable(DockError):

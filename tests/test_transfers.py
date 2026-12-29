@@ -91,16 +91,17 @@ def test_uploads_at_once_share_one_limit_of_parts_in_flight(tmp_path, monkeypatc
     for name in ("one", "two"):
         files[name] = tmp_path / name
         files[name].write_bytes(name.encode() * 60)  # 180 bytes: 18 parts
+    held = {name: path.read_bytes() for name, path in files.items()}  # an upload takes its file away
     uploads = [threading.Thread(target=bucket.write, args=(name, path)) for name, path in files.items()]
     for upload in uploads:
         upload.start()
     for upload in uploads:
         upload.join(60)
     assert machine.most == 3  # three at once in all, not three for each upload
-    for name, path in files.items():
+    for name, data in held.items():
         parts = sent[name]
         assert parts.pop("done") == list(range(1, 19))
-        assert b"".join(parts[number] for number in sorted(parts)) == path.read_bytes()
+        assert b"".join(parts[number] for number in sorted(parts)) == data
 
 
 def test_a_failed_part_stops_the_parts_of_its_upload_that_have_not_started(tmp_path):
@@ -121,6 +122,12 @@ def test_a_failed_part_stops_the_parts_of_its_upload_that_have_not_started(tmp_p
         def abort_multipart_upload(self, Bucket, Key, UploadId):
             aborted.append(Key)
 
+        def get_paginator(self, name):
+            return self
+
+        def paginate(self, Bucket, Prefix):
+            return [{}]
+
     source = tmp_path / "file"
     source.write_bytes(b"x" * 60)  # 6 parts of 10 bytes
     with pytest.raises(ConnectionError, match="the link dropped"):
@@ -131,11 +138,11 @@ def test_a_failed_part_stops_the_parts_of_its_upload_that_have_not_started(tmp_p
 
 @pytest.mark.parametrize("compressed", [True, False])
 def test_a_file_of_a_bucket_is_fetched_several_parts_at_once_and_given_in_order(bucket, monkeypatch, compressed):
-    from dock import blocks, stored
+    from dock import blocks
 
     machine = Machine(monkeypatch, part=1)
     monkeypatch.setattr(transfers, "_made", {"downloads": Transfers(4, settle=0.0)})
-    monkeypatch.setattr(stored, "PART", 1 << 20)
+    monkeypatch.setattr(transfers, "LARGEST", 1 << 20)
     words = random.Random(1).choices([b"a", b"few", b"words"], k=4_000_000)
     data = b" ".join(words) if compressed else os.urandom(9 << 20)
     kind = Bucket(bucket, "wic-test", "p")
@@ -153,3 +160,22 @@ def test_a_file_of_a_bucket_is_fetched_several_parts_at_once_and_given_in_order(
     assert b"".join(found.pieces()) == data
     assert b"".join(found.pieces(12_345, 5_000_000)) == data[12_345:5_000_000]
     assert 2 <= machine.most <= 4
+
+
+def test_the_memory_of_a_container_is_the_one_that_counts(tmp_path, monkeypatch):
+    """What the machine has free means nothing to a program that may not take it."""
+    def group(folder, most, now, files):
+        folder.mkdir(exist_ok=True)
+        (folder / "memory.max").write_text(f"{most}\n")
+        (folder / "memory.current").write_text(f"{now}\n")
+        (folder / "memory.stat").write_text(f"anon 5\ninactive_file {files}\n")
+
+    monkeypatch.setattr(sizing, "GROUPS", tmp_path)
+    available, total = sizing._within_groups(50 * GIB, 100 * GIB)
+    assert (available, total) == (50 * GIB, 100 * GIB)  # no limit is said
+    group(tmp_path, 2 * GIB, GIB, GIB // 2)
+    assert sizing._within_groups(50 * GIB, 100 * GIB) == (GIB + GIB // 2, 2 * GIB)
+    group(tmp_path, "max", GIB, 0)
+    assert sizing._within_groups(50 * GIB, 100 * GIB) == (50 * GIB, 100 * GIB)
+    group(tmp_path, GIB, 3 * GIB, 0)
+    assert sizing._within_groups(50 * GIB, 100 * GIB) == (0, GIB)

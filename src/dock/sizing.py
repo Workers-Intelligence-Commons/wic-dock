@@ -24,13 +24,16 @@ POLL = 1.0  # seconds: how often a waiting transfer measures again
 SETTLE = 2.0  # seconds: how long a started transfer counts as not yet showing in the measures
 
 
+GROUPS = Path("/sys/fs/cgroup")  # where Linux says what a group of processes, such as a container, may take
+
+
 def memory():
-    """(available, total) bytes of memory, or None when this machine does not
-    say."""
+    """(available, total) bytes of the memory this process may use, or None when
+    this machine does not say."""
     try:
         if sys.platform == "linux":
             fields = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines() if ":" in line)
-            return int(fields["MemAvailable"].split()[0]) * 1024, int(fields["MemTotal"].split()[0]) * 1024
+            return _within_groups(int(fields["MemAvailable"].split()[0]) * 1024, int(fields["MemTotal"].split()[0]) * 1024)
         if sys.platform == "darwin":
             lines = _output("/usr/bin/vm_stat").splitlines()
             page = int(lines[0].split("page size of")[1].split()[0])
@@ -50,6 +53,25 @@ def memory():
     except (OSError, ValueError, IndexError, KeyError, subprocess.CalledProcessError):
         pass
     return None
+
+
+def _within_groups(available, total):
+    """The same, no more than the groups this process is in may take."""
+    own = Path("/proc/self/cgroup").read_text().partition("0::")[2].splitlines()
+    group = GROUPS / own[0].strip("/") if own else GROUPS
+    for group in (group, *group.parents):
+        try:
+            most = (group / "memory.max").read_text().strip()
+            if most != "max":
+                files = dict(line.split() for line in (group / "memory.stat").read_text().splitlines())
+                # what it holds of files it read goes as soon as memory is needed
+                used = int((group / "memory.current").read_text()) - int(files["inactive_file"])
+                available, total = min(available, max(0, int(most) - used)), min(total, int(most))
+        except (OSError, ValueError, KeyError):
+            pass  # no limit is said there
+        if group == GROUPS:
+            break
+    return available, total
 
 
 def held() -> int | None:

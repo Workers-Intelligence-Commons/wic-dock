@@ -17,10 +17,13 @@ Only this service writes a store's runs, so it gives each entry a time later
 than all those before it and the bytes of a file only ever grow at its end: a
 place in them stays the same when parts are merged, and is what a cursor holds.
 
-Files of an older dock are read too: its entries leave the writer to the
-part's name, <time>-<writer>-<number>, several writers' parts interleave by
-time, and lines may still lie in one plain file, <name>.open, read after the
-parts."""
+Docks filled before this service are read too: there, an entry leaves the
+writer to the part's name, <time>-<writer>-<number>, several writers' parts
+interleave by time, and lines may still lie in one plain file, <name>.open,
+read after the parts.
+
+A file under such a folder whose name is no part's was put there as a file, and
+is no part of the log."""
 
 import bisect
 import contextlib
@@ -29,24 +32,26 @@ import logging
 import re
 import threading
 import time
-from compression import zstd
 
+from . import blocks
 from .errors import CorruptFile, Invalid, MissingFile, MixedRecord, OutOfSequence
 from .kinds import Absent, Changed
 from .names import NAME
 from .store import Kept
-from .stored import PACKED, PIECE
-from .transfers import downloads
+from .stored import PACKED
+from .transfers import PIECE, downloads
 
 RUNS = "runs/"
 OPEN = ".open"
 OPENED = "."  # stands for a plain file's lines where a writer is named, which no writer can be
-MERGED = re.compile(r"\d{20}-\d{20}\.zst")
-SMALL = 1 << 20  # stored bytes of a part read in one request, without its seek table
+MERGED = re.compile(r"[0-9]{20}-[0-9]{20}\.zst")
+PART = re.compile(r"[0-9]{20}-([0-9]{20}|[0-9a-f]+-[0-9]{10,})\.zst")
+SMALL = 1 << 20  # stored bytes of a part read in one request, without looking for its seek table first
+WHOLE = 8 << 20  # original bytes of a part kept whole in memory while it is read
 MERGE = 256  # parts of one request each, merged once there are so many
 FILES_KEPT = 256  # files whose parts are known without listing them again
 LINE = 4096  # bytes that hold an entry's first line
-CURSOR = re.compile(r"(\d{1,18})(-[0-9a-f]{16})?")
+CURSOR = re.compile(r"([0-9]{1,18})(-[0-9a-f]{16})?")
 
 log = logging.getLogger("dock")
 
@@ -117,9 +122,11 @@ class Runs:
 
     def files(self, run) -> list[str]:
         prefix, found = f"{RUNS}{run}/", set()
-        for key in self.kind.list(prefix, deep=False):
+        for key in self.kind.list(prefix):
             name = key[len(prefix):]
             if name.endswith("/"):
+                if not any(PART.fullmatch(part, len(key)) for part, _ in self.kind.walk(key)):
+                    continue  # a folder of files, not of lines
                 name = name[:-1]
             elif name.endswith(PACKED):
                 name = name.removesuffix(PACKED)
@@ -146,8 +153,8 @@ class Runs:
                 size, wanted = file.size, self._wanted(file, start, file.size)
         if file is None:
             try:
-                stored = self.store.named(folder[:-1] + PACKED)
-            except (Absent, Changed):
+                stored = self.store.find(folder[:-1])
+            except MissingFile:
                 raise MissingFile(f"run {run} has no file {name}") from None
             this = "-" + hashlib.sha256(stored.version.encode()).hexdigest()[:16]
             start = min(start, stored.size) if parsed and parsed[2] == this else 0
@@ -213,12 +220,12 @@ class Runs:
         file = self._files.get(folder)
         if file is None:
             file = self._load(folder)
-            if file is not None and not any(name.endswith(OPEN) for name in file.parts):  # else it may be added to
+            if file is not None:
                 self._files.put(folder, file)
         return file
 
     def _load(self, folder) -> _File | None:
-        parts = [(name, size) for name, size in self.kind.walk(folder) if name.endswith(PACKED)]
+        parts = [(name, size) for name, size in self.kind.walk(folder) if PART.fullmatch(name, len(folder))]
         plain = folder[:-1] + OPEN
         try:
             plain_size, plain_version = self.kind.look(plain)
@@ -263,10 +270,8 @@ class Runs:
         they end without a line's end, whether the part is small) of each
         entry of a part."""
         name, stored = part
-        small = stored <= SMALL
-        if small:
-            whole = self._whole(name)
-
+        whole = self._whole(name) if stored <= SMALL else None
+        if small := whole is not None:
             def read(start, length):
                 return whole[start:start + length]
         else:
@@ -309,8 +314,8 @@ class Runs:
             file = self._file(folder)
             if file is None:
                 try:
-                    self.kind.look(folder[:-1] + PACKED)
-                except Absent:
+                    self.store.find(folder[:-1])
+                except MissingFile:
                     file = _File()
                 else:
                     raise MixedRecord(f"the file {name} of run {run} was written whole: no line can be added to it")
@@ -335,7 +340,7 @@ class Runs:
                 with self._changing(folder):
                     self.store.place(part, entry.path("packed"))
                 file.seen(moment, writer, sequence)
-                file.add(writer, _Span(part, len(head), gathered.bytes, entry.stored <= SMALL), data[-1:] != b"\n")
+                file.add(writer, _Span(part, len(head), gathered.bytes, _small(entry)), data[-1:] != b"\n")
             file.parts.append(part)
             file.recent.append((part, moment, writer, sequence))
             self._files.put(folder, file)
@@ -387,7 +392,7 @@ class Runs:
             merged.close()
             with self._changing(folder):
                 self.store.place(name, merged.path("packed"))
-            small = merged.stored <= SMALL
+            small = _small(merged)
         file.spans, file.starts = file.spans[:start], file.starts[:start]
         if file.size > at:
             file.spans.append(_Span(name, offset, file.size - at, small))
@@ -415,14 +420,27 @@ class Runs:
             self._files.drop(lambda kept: kept == folder)
             raise
 
-    def _whole(self, name) -> bytes:
+    def _whole(self, name) -> bytes | None:
+        """The original bytes of a part, None when they are too many to be
+        held at once."""
         data = self.kind.read(name)[0]
         if not name.endswith(PACKED):
             return data
         try:
-            return zstd.decompress(data)
-        except zstd.ZstdError as error:
-            raise CorruptFile(f"{name}: not zstd: {error}") from None
+            table = blocks.SeekTable.parse(data)
+            if isinstance(table, int):
+                raise blocks.BadTable("shorter than its seek table")
+            if table.size > WHOLE:
+                return None
+            view = memoryview(data)
+            return b"".join(blocks.frame(view[table.stored[i]:table.stored[i + 1]],
+                                         table.original[i + 1] - table.original[i]) for i in range(table.count))
+        except (blocks.BadTable, blocks.BadFrame) as error:
+            raise CorruptFile(f"{name}: {error}") from None
+
+
+def _small(gathered) -> bool:
+    return gathered.stored <= SMALL and gathered.bytes <= WHOLE
 
 
 def _head(moment, number, length, writer) -> bytes:

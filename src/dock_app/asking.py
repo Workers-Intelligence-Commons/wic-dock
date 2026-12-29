@@ -16,7 +16,9 @@ from dock.errors import CorruptFile, DockError, DockSettingError
 from dock.files import sha256_file
 from dock.settings import setting
 
-ADDRESS, TOKEN = "DOCK", "DOCK_TOKEN"
+from .serving import is_this_machine
+
+ADDRESS, TOKEN, IN_CLEAR = "DOCK", "DOCK_TOKEN", "DOCK_TOKEN_IN_CLEAR"
 CHUNK = 1 << 20
 
 
@@ -43,7 +45,10 @@ def address() -> str:
 
 class Dock:
     def __init__(self):
-        self.client = httpx.Client(base_url=address(), timeout=httpx.Timeout(30, read=None))
+        self.address = address()
+        self.near = is_this_machine(urlparse(self.address).hostname or "")
+        # a proxy the environment names never sees what this machine says to itself
+        self.client = httpx.Client(base_url=self.address, timeout=httpx.Timeout(30, read=None), trust_env=not self.near)
 
     def __enter__(self):
         return self
@@ -120,6 +125,10 @@ class Dock:
             raise DockSettingError(f"{TOKEN} is not set: writing on the dock needs a token of its administrator's")
         if not token.isascii() or not token.isprintable() or " " in token:  # else the refusal would show it
             raise DockSettingError(f"{TOKEN} holds a character no token has")
+        if not self.near and urlparse(self.address).scheme == "http" and setting(IN_CLEAR) != "yes":
+            raise DockSettingError(f"{ADDRESS} is an http:// address of another machine, which would send {TOKEN} "
+                                   f"unencrypted: give its https:// address, or set {IN_CLEAR}=yes when the way there "
+                                   f"is private, such as a VPN")
         with open(path, "rb") as file:
             headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/octet-stream",
                        "Content-Length": str(os.fstat(file.fileno()).st_size)}
@@ -139,8 +148,10 @@ def _decompressed(pieces, key):
                 if reader.eof:
                     reader = zstd.ZstdDecompressor()
                 begun = True
-                if data := reader.decompress(piece):
+                if data := reader.decompress(piece, max_length=CHUNK):  # a few bytes can hold a great many
                     yield data
+                while not reader.eof and not reader.needs_input:
+                    yield reader.decompress(b"", max_length=CHUNK)
                 piece = reader.unused_data if reader.eof else b""
     except zstd.ZstdError as error:
         raise CorruptFile(f"{key}: {error}") from None

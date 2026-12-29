@@ -157,3 +157,18 @@ def test_a_file_written_whole_is_replaced_whole_and_read_anew(dock):
         assert content == data and read(dock.anyone, name, cursor=cursor)[0] == b""
     dock.client.put(name, content=b"other")
     assert read(dock.anyone, name, cursor=cursor)[0] == b"other"  # another file than the one the cursor was of
+
+
+def test_a_file_put_among_the_lines_of_a_run_does_not_make_them_unreadable(dock):
+    add = lambda number: dock.client.post(f"/v1/runs/r/files/log/lines?writer=w&sequence={number}", content=b"line\n")
+    assert add(1).status_code == 204
+    for key in ("runs/r/log/x", "runs/r/log/9-w", "runs/r/log/a/b", "runs/r/log/0-0-0", "runs/r/other/x"):
+        assert dock.put(key, b"not lines").status_code == 200
+        assert dock.anyone.get("/v1/runs/r/files/log").content == b"line\n"
+        assert dock.anyone.get("/v1/runs/r/files").json() == ["log"]
+    assert add(2).status_code == 204
+    dock.restart()
+    assert dock.anyone.get("/v1/runs/r/files/log").content == b"line\nline\n"
+    assert dock.client.post("/v1/runs/r/end").status_code == 204
+    assert dock.anyone.get("/v1/runs/r/files/log").content == b"line\nline\n"
+    assert dock.get("runs/r/log/x").content == b"not lines"

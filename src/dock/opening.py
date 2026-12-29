@@ -1,45 +1,54 @@
-"""How the dock is given where it keeps its files: a file:// or s3:// URL, and
-an S3 store's keys, endpoint and region."""
+"""The service's settings: where it keeps its files, a file:// or s3:// URL, an
+S3 store's keys, endpoint and region, and its limits."""
 
 import os
 import re
+import signal
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from .ahead import REQUESTS
+from .claim import Claim
 from .errors import DockSettingError
 from .kinds import Bucket, Folder
-from .settings import read_env_file, setting
-from .store import Store
+from .settings import setting
+from .store import RECORD_MAX, Store
 from .transfers import DOWNLOADS, UPLOADS
 
 STORE = "DOCK_STORE"
-S3_SETTINGS = {"access_key_id": "DOCK_ACCESS_KEY_ID", "secret_access_key": "DOCK_SECRET_ACCESS_KEY",
-               "session_token": "DOCK_SESSION_TOKEN", "endpoint_url": "DOCK_ENDPOINT_URL",
-               "region": "DOCK_REGION"}
+S3_SETTINGS = {"access_key_id": f"{STORE}_ACCESS_KEY_ID", "secret_access_key": f"{STORE}_SECRET_ACCESS_KEY",
+               "session_token": f"{STORE}_SESSION_TOKEN", "endpoint_url": f"{STORE}_ENDPOINT_URL",
+               "region": f"{STORE}_REGION"}
 S3_REQUIRED = ("access_key_id", "secret_access_key")
 S3_DEFAULT_REGION = "us-east-1"
+RECORD = "DOCK_MAX_RECORD_BYTES"
 
 
-def s3_settings(environ=None, env_file=None, prefix="DOCK") -> dict:
-    """{name: value} of the S3 dock's own settings (S3_SETTINGS, their DOCK
-    replaced by prefix) set in the environment, else in env_file (None: no
-    file). DockSettingError when a key of S3_REQUIRED is not set. No AWS_*
-    setting is read."""
-    settings = {name: prefix + variable.removeprefix("DOCK") for name, variable in S3_SETTINGS.items()}
-    environ = os.environ if environ is None else environ
-    from_file = read_env_file(env_file) if env_file is not None else {}
-    found = {name: value for name, variable in settings.items()
-             if (value := environ.get(variable) or from_file.get(variable))}
-    missing = [settings[name] for name in S3_REQUIRED if name not in found]
+def number(name, default, environ=None, env_file=".env") -> int:
+    """A setting that is a whole number above 0."""
+    found = setting(name, environ, env_file)
+    if found is None:
+        return default
+    if not re.fullmatch(r"[0-9]{1,18}", found) or not int(found):
+        raise DockSettingError(f"{name} is a whole number above 0, not {found!r}")
+    return int(found)
+
+
+def s3_settings(environ=None, env_file=".env") -> dict:
+    """{name: value} of the S3 store's own settings (S3_SETTINGS).
+    DockSettingError when a key of S3_REQUIRED is not set. No AWS_* setting is
+    read."""
+    found = {name: value for name, variable in S3_SETTINGS.items() if (value := setting(variable, environ, env_file))}
+    missing = [S3_SETTINGS[name] for name in S3_REQUIRED if name not in found]
     if missing:
-        raise DockSettingError(f"an s3 dock needs {' and '.join(missing)} (in the environment or in .env); it reads "
-                                f"no AWS_* setting")
+        raise DockSettingError(f"an s3 store needs {' and '.join(missing)} (in the environment or in .env); the dock "
+                               f"reads no AWS_* setting")
     return found
 
 
-def s3_client(settings):
-    """A client of boto3 made from those settings alone."""
+def s3_client(settings, once=False):
+    """A client of boto3 made from those settings alone. once: it asks once,
+    and does not wait long, for a question whose answer is only good now."""
     import boto3
     from botocore.config import Config
 
@@ -47,8 +56,15 @@ def s3_client(settings):
         "s3", aws_access_key_id=settings["access_key_id"], aws_secret_access_key=settings["secret_access_key"],
         aws_session_token=settings.get("session_token"), endpoint_url=settings.get("endpoint_url"),
         region_name=settings.get("region", S3_DEFAULT_REGION),
-        # as many open connections as parts sent, parts fetched and reads in flight at once (dock.ahead)
-        config=Config(ignore_configured_endpoint_urls=True, max_pool_connections=UPLOADS + DOWNLOADS + REQUESTS))
+        config=Config(
+            ignore_configured_endpoint_urls=True,
+            # as many open connections as parts sent, parts fetched and reads in flight at once (dock.ahead)
+            max_pool_connections=UPLOADS + DOWNLOADS + REQUESTS,
+            # a store that asks to slow down is asked again, later and later
+            retries={"mode": "standard", "total_max_attempts": 1 if once else 6}, connect_timeout=5 if once else 10,
+            read_timeout=10 if once else 60,
+            # checksums S3 does not ask for are not understood by every other store
+            request_checksum_calculation="when_required", response_checksum_validation="when_required"))
 
 
 def _own_session():
@@ -65,12 +81,9 @@ def _own_session():
         for name, (config, _variable, default, convert) in BOTOCORE_DEFAUT_SESSION_VARIABLES.items()})
 
 
-def local_folder(url: str) -> Path | None:
-    """The folder a file:// DOCK value names; None for any other
-    value. DockSettingError for a file:// value that is not local."""
+def local_folder(url: str) -> Path:
+    """The folder a file:// URL names."""
     parsed = urlparse(url)
-    if parsed.scheme != "file":
-        return None
     if parsed.netloc not in ("", "localhost"):
         raise DockSettingError(f"file URLs must name a local path: {url!r}")
     path = unquote(parsed.path)
@@ -91,16 +104,23 @@ def open_store(environ=None, env_file=".env") -> Store:
     if url is None:
         raise DockSettingError(f"{STORE} is not set: it says where the dock's service keeps its files, "
                                f"file:///path or s3://bucket/prefix")
+    record_max = number(RECORD, RECORD_MAX, environ, env_file)
     parsed = urlparse(url)
     if parsed.scheme == "file":
         root = local_folder(url)
-        store = Store(Folder(root), root / ".local" / "incoming")
+        store = Store(Folder(root), root / ".local" / "incoming", record_max=record_max)
     elif parsed.scheme == "s3" and parsed.netloc:
         prefix = parsed.path.strip("/")
-        client = s3_client(s3_settings(environ, env_file, STORE))
-        store = Store(Bucket(client, parsed.netloc, prefix),
-                      default_cache() / parsed.netloc / (prefix or "_") / "incoming")
+        settings = s3_settings(environ, env_file)
+        kind = Bucket(s3_client(settings), parsed.netloc, prefix, asking=s3_client(settings, once=True))
+        own = default_cache() / parsed.netloc / (prefix or "_")
+        store = Store(kind, own / "incoming", Claim(kind, own, _stop), record_max)
     else:
         raise DockSettingError(f"{STORE} is file:///path or s3://bucket/prefix, not {url!r}")
     store.open()
     return store
+
+
+def _stop():
+    """Stop this program as whoever runs it would."""
+    os.kill(os.getpid(), signal.SIGTERM)

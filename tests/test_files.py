@@ -137,7 +137,6 @@ def test_an_upload_the_store_refuses_changes_nothing(dock, monkeypatch):
         def full(*_):
             raise OSError(28, "No space left on device")
         monkeypatch.setattr("dock.kinds.os.replace", full)
-        monkeypatch.setattr("dock.kinds.atomic_copy", full)
     answer = dock.put("file", NOISE)
     assert code(answer) == "unavailable" and "No space" not in answer.text and "link" not in answer.text
     monkeypatch.undo()

@@ -44,7 +44,7 @@ class Ahead:
     def cover(self, table, first, last):
         """The first and last frame of the blocks that hold frames first to
         last: what fetch gives."""
-        return first // self.frames * self.frames, min((last // self.frames + 1) * self.frames, len(table.sizes)) - 1
+        return first // self.frames * self.frames, min((last // self.frames + 1) * self.frames, table.count) - 1
 
     def fetch(self, key, table, first, last, read) -> bytes:
         """The stored bytes of the frames cover() gives for first and last
@@ -81,16 +81,9 @@ class Ahead:
             if self._next.get(key) == block + 1 and frame % self.frames >= self.frames // 2:
                 self._ahead(key, table, block + 1, read)
 
-    def forget(self, key):
-        """Drop what is held about a file that changed or went."""
-        with self._lock:
-            self._next.pop(key, None)
-            for held in [held for held in self._held if held[0] == key]:
-                self._held.pop(held)[0].cancel()
-
     def _span(self, table, block):
         start = block * self.frames
-        return table.stored[start], table.stored[min(start + self.frames, len(table.sizes))]
+        return table.stored[start], table.stored[min(start + self.frames, table.count)]
 
     def _request(self, table, block, read):
         if self._executor is None:
@@ -100,7 +93,7 @@ class Ahead:
 
     def _ahead(self, key, table, block, read):
         """Request the blocks from block on, while the bytes held allow."""
-        blocks = -(-len(table.sizes) // self.frames)
+        blocks = -(-table.count // self.frames)
         held = sum(size for _, size in self._held.values())
         for block in range(block, blocks):
             if (key, block) in self._held:

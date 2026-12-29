@@ -27,9 +27,16 @@ def refusal(program, **settings):
     ({"DOCK_STORE": "file:///nowhere/at/all"}, "does not exist"),
     ({"DOCK_STORE": "s3://bucket/p", "DOCK_ACCESS_KEY_ID": "of-the-old-name"},
      "DOCK_STORE_ACCESS_KEY_ID and DOCK_STORE_SECRET_ACCESS_KEY"),
-    ({"DOCK_TOKENS": ""}, "DOCK_TOKENS is not set"),
+    ({"DOCK_TOKENS": ""}, "set one of DOCK_CALLERS and DOCK_TOKENS"),
+    ({"DOCK_CALLERS": f"tests {'0' * 64}"}, "set one of DOCK_CALLERS and DOCK_TOKENS"),
+    ({"DOCK_TOKENS": "", "DOCK_CALLERS": f"tests {'0' * 64},a-secret"}, "DOCK_CALLERS, caller 2: not a name"),
+    ({"DOCK_MAX_REQUESTS": "0"}, "DOCK_MAX_REQUESTS is a whole number above 0"),
+    ({"DOCK_MAX_FILE_BYTES": "1 GB"}, "DOCK_MAX_FILE_BYTES is a whole number above 0"),
+    ({"DOCK_MAX_RECORD_BYTES": "-1"}, "DOCK_MAX_RECORD_BYTES is a whole number above 0"),
+    ({"DOCK_STALL_SECONDS": "x"}, "DOCK_STALL_SECONDS is a whole number above 0"),
     ({"DOCK_TOKENS": "/nowhere/tokens"}, "cannot be read"),
-], ids=["no store", "a path", "no folder", "no keys", "no tokens", "no tokens file"])
+], ids=["no store", "a path", "no folder", "no keys", "no tokens", "tokens twice", "a caller that is not one",
+        "no request at once", "bytes in words", "bytes below 0", "no number of seconds", "no tokens file"])
 def test_it_says_what_it_needs_to_start(program, settings, says):
     assert says in refusal(program, **settings)
 

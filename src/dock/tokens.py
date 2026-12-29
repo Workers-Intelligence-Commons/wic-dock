@@ -17,15 +17,25 @@ def read_tokens(path) -> dict[str, str]:
         lines = Path(path).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError) as error:
         raise DockSettingError(f"the tokens file {path} cannot be read: {type(error).__name__}") from None
+    return _tokens(lines, f"{path}, line")
+
+
+def listed_tokens(value) -> dict[str, str]:
+    """The same from the lines of such a file on one line, a comma between
+    them."""
+    return _tokens(value.split(","), "DOCK_CALLERS, caller")
+
+
+def _tokens(lines, where):
     tokens = {}
     for number, line in enumerate(lines, 1):
         fields = line.split()
         if not fields or fields[0].startswith("#"):
             continue
         if len(fields) != 2 or not SHA256.fullmatch(fields[1]):
-            raise DockSettingError(f"{path}, line {number}: not a name then the sha256 of its token")
+            raise DockSettingError(f"{where} {number}: not a name then the sha256 of its token")
         if fields[1] in tokens or fields[0] in tokens.values():
-            raise DockSettingError(f"{path}, line {number}: this name or this token is there already")
+            raise DockSettingError(f"{where} {number}: this name or this token is there already")
         tokens[fields[1]] = fields[0]
     return tokens
 

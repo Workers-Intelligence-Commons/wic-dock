@@ -5,9 +5,11 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 from jsonschema import Draft202012Validator
 
+ROOT = Path(__file__).parents[1]
 SPEC = yaml.safe_load((Path(__file__).parents[1] / "openapi.yaml").read_text(encoding="utf-8"))
 METHODS = ("get", "head", "put", "post", "delete")
 CONTENT = b"what a file holds\n" * 100
@@ -15,7 +17,8 @@ SHA = hashlib.sha256(CONTENT).hexdigest()
 FILE, NONE, RUN = {"key": "models/m/file"}, {"key": "models/none"}, "/v1/runs/run-1"
 LINES = {"writer": "w1", "sequence": 1}
 STATUS = {"invalid": 400, "unauthorized": 401, "not_found": 404, "mixed_record": 409, "out_of_sequence": 409,
-          "range_not_satisfiable": 416, "digest_mismatch": 422, "corrupt": 500, "internal": 500, "unavailable": 503}
+          "record_too_large": 413, "file_too_large": 413, "range_not_satisfiable": 416, "digest_mismatch": 422,
+          "headers_too_large": 431, "corrupt": 500, "internal": 500, "busy": 503, "unavailable": 503}
 
 # (operation, path, what the request holds, the status its answer must have), in the order they are asked
 ASKED = [
@@ -122,3 +125,77 @@ def test_what_is_not_a_route_is_a_problem_too(dock):
         assert answer.status_code == status and answer.headers["content-type"] == "application/problem+json"
         check(json.loads(answer.content), SPEC["components"]["schemas"]["Problem"])
     assert dock.client.head("/v1/files", params={"prefix": ""}).status_code == 400
+
+
+def test_the_version_is_said_in_one_place_and_the_rest_follows(dock):
+    """A caller compares the header with the info.version of its copy of the description."""
+    import tomllib
+    from importlib.metadata import version
+
+    said = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    assert SPEC["info"]["version"] == said == version("wic-dock")
+    answer = dock.anyone.get("/v1/health")
+    assert (answer.status_code, answer.content, answer.headers["service-version"]) == (204, b"", said)
+
+
+def test_the_limits_are_those_the_description_gives():
+    from dock import service, store
+    from dock_app import connections
+
+    for said, held in (("32 MiB", store.RECORD_MAX == 32 << 20), ("1 TiB", service.FILE_MAX == 1 << 40),
+                       ("64 KiB, and 60 seconds", (connections.HEADERS_MAX, connections.HEADERS_TIME) == (64 << 10, 60)),
+                       ("| 512 *", service.REQUESTS_MAX == 512), ("300 seconds *", connections.STALLED == 300),
+                       ("60 seconds and 1 GiB", (service.DROPPING, service.DROPPED) == (60, 1 << 30))):
+        assert said in SPEC["info"]["description"] and held, said
+
+
+def test_every_error_of_the_code_is_in_the_description_with_its_status():
+    from dock import errors
+
+    told = set(SPEC["components"]["schemas"]["Problem"]["properties"]["code"]["enum"])
+    made = {one.code: one.status for one in vars(errors).values() if isinstance(one, type) and
+            issubclass(one, errors.DockError) and getattr(one, "code", None)}
+    assert told == set(STATUS)
+    for code, status in made.items():
+        assert STATUS.get(code, status) == status
+    assert told - {"internal", "corrupt"} <= set(made) | {"internal"}
+
+
+def test_the_packages_hold_the_description_and_the_license(tmp_path):
+    import shutil
+    import subprocess
+    import tarfile
+    import zipfile
+
+    if not shutil.which("uv"):
+        pytest.skip("uv builds the packages")
+    subprocess.run(["uv", "build", "--offline", "-q", "-o", tmp_path, ROOT], check=True, timeout=120, capture_output=True)
+    [wheel], [source] = tmp_path.glob("*.whl"), tmp_path.glob("*.tar.gz")
+    license = (ROOT / "LICENSE").read_bytes()
+    with zipfile.ZipFile(wheel) as packed:
+        names = packed.namelist()
+        assert packed.read(next(name for name in names if name.endswith("LICENSE"))) == license
+        assert packed.read("dock/openapi.yaml") == (ROOT / "openapi.yaml").read_bytes()
+    with tarfile.open(source) as packed:
+        assert any(name.endswith("/LICENSE") for name in packed.getnames())
+
+
+def test_the_licenses_page_names_every_locked_package():
+    import tomllib
+
+    locked = {(one["name"], one["version"]) for one in tomllib.loads((ROOT / "uv.lock").read_text())["package"]
+              if one["name"] != "wic-dock"}
+    rows = re.findall(r"^\| ([\w.-]+) \| ([\w.]+) \| .+ \|$", (ROOT / "docs" / "licenses.md").read_text(), re.M)
+    assert set(rows) - {("Package", "Version")} == locked
+
+
+def test_a_head_of_a_dock_that_cannot_answer_is_described(dock):
+    dock.store.kind.look = lambda name: (_ for _ in ()).throw(ConnectionError("the store is away"))
+    try:
+        for path, how in (("/v1/file", {"params": FILE}), (f"/v1/contents/{SHA}", {})):
+            answer = dock.anyone.head(path, **how)
+            template = "/v1/file" if path == "/v1/file" else "/v1/contents/{sha256}"
+            assert answer.status_code == 503 and "default" in SPEC["paths"][template]["head"]["responses"]
+            check_answer(SPEC["paths"][template]["head"], answer)
+    finally:
+        del dock.store.kind.look

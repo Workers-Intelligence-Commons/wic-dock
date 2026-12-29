@@ -2,17 +2,14 @@
 meanwhile raises Changed, so a reader never gets bytes of two files."""
 
 import functools
-from compression import zstd
 
 from . import blocks
 from .errors import CorruptFile
 from .kinds import Changed
-from .transfers import downloads
+from .transfers import PIECE, downloads
 
-PACKED = ".zst"  # the end of the key of a file kept compressed
+PACKED = ".zst"  # the end of the name of a file kept compressed
 TAIL = 64 << 10  # bytes read at a compressed file's end for its seek table: the whole table up to 8,000 frames
-PART = 64 << 20  # bytes of one request to a kind whose requests wait, stored or original, whichever is more
-PIECE = 8 << 20  # bytes a reader gets at once, and of one read of a kind that answers at once
 
 
 class Stored:
@@ -34,6 +31,8 @@ class Stored:
                 if table > self.stored:
                     raise blocks.BadTable("shorter than its seek table")
                 table = blocks.SeekTable.parse(self.raw(self.stored - table, table))
+            if table.stored[-1] + table.tail(table.count) != self.stored:
+                raise blocks.BadTable("not the length its seek table says")
         except blocks.BadTable as error:
             raise CorruptFile(f"{self.name}: {error}") from None
         return table
@@ -63,61 +62,51 @@ class Stored:
             raise CorruptFile(f"{self.name}: ends before its {self.stored} bytes")
         return data
 
-    def frames(self, first, last) -> bytes:
-        """The original bytes of frames first to last."""
-        starts = self.table.stored
-        data = self.raw(starts[first], starts[last + 1] - starts[first])
-        return b"".join(self.frame(i, data[starts[i] - starts[first]:starts[i + 1] - starts[first]])
-                        for i in range(first, last + 1))
-
     def frame(self, number, data) -> bytes:
         """The original bytes of a frame whose stored bytes are data."""
         try:
-            frame = zstd.decompress(data)
-        except zstd.ZstdError as error:
-            raise CorruptFile(f"{self.name}: frame {number} is not zstd: {error}") from None
-        if len(frame) != self.table.sizes[number][1]:
-            raise CorruptFile(f"{self.name}: frame {number} holds {len(frame)} bytes, "
-                              f"not {self.table.sizes[number][1]}")
-        return frame
+            return blocks.frame(data, self.table.original[number + 1] - self.table.original[number])
+        except blocks.BadFrame as error:
+            raise CorruptFile(f"{self.name}: frame {number}: {error}") from None
 
     def pieces(self, start=0, end=None):
         """The original bytes from start to end (None: the last), in pieces of
         at most PIECE bytes."""
         end = self.size if end is None else end
         if not self.packed:
-            yield from self.raw_pieces(start, end)
-            return
-        found = self.table.frames(start, end - start)
-        groups, group, sizes = [], [], [0, 0]
-        for i in found:
-            group.append(i)
-            sizes = [held + size for held, size in zip(sizes, self.table.sizes[i])]
-            if max(sizes) >= self._part:
-                groups.append((group[0], group[-1]))
-                group, sizes = [], [0, 0]
-        if group:
-            groups.append((group[0], group[-1]))
-        at = self.table.original[found[0]] if found else 0
-        for data in self._fetched(lambda group: self.frames(*group), groups):
-            yield from _cut(memoryview(data)[max(0, start - at):end - at])
-            at += len(data)
+            return self.raw_pieces(start, end)
+        return _in_pieces(self.kind, self._original, self._cut, start, end)
 
     def raw_pieces(self, start, end):
         """Stored bytes from start to end, in pieces of at most PIECE bytes."""
-        parts = [(at, min(self._part, end - at)) for at in range(start, end, self._part)]
-        for data in self._fetched(lambda part: self.raw(*part), parts):
-            yield from _cut(memoryview(data))
+        return _in_pieces(self.kind, lambda at, stop: self.raw(at, stop - at),
+                          lambda at, size: at + size, start, end)
 
-    @property
-    def _part(self) -> int:
-        return PART if self.kind.ahead else PIECE
+    def _original(self, start, end) -> bytes:
+        """The original bytes from start to end, from the frames that hold them."""
+        table, frames = self.table, self.table.frames(start, end - start)
+        above = table.stored[frames[0]]
+        data = memoryview(self.raw(above, table.stored[frames[-1] + 1] - above))
+        joined = b"".join(self.frame(i, data[table.stored[i] - above:table.stored[i + 1] - above]) for i in frames)
+        at = table.original[frames[0]]
+        return joined if (start, end) == (at, at + len(joined)) else joined[start - at:end - at]
 
-    def _fetched(self, fetch, parts):
-        """Several at once from a kind whose requests wait."""
-        return downloads().in_order(fetch, parts) if self.kind.ahead and len(parts) > 1 else map(fetch, parts)
+    def _cut(self, at, size) -> int:
+        """Where a part from at ends that takes about size bytes, original or
+        stored, whichever is more, at the end of a frame."""
+        table = self.table
+        first = last = table.frames(at, 1)[0]
+        while (last + 1 < table.count and table.original[last + 2] - table.original[first] <= size
+               and table.stored[last + 2] - table.stored[first] <= size):
+            last += 1
+        return table.original[last + 1]
 
 
-def _cut(data):
-    for at in range(0, len(data), PIECE):
-        yield data[at:at + PIECE]
+def _in_pieces(kind, fetch, cut, start, end):
+    if kind.ahead:
+        yield from downloads().stream(fetch, cut, start, end)
+        return
+    while start < end:
+        stop = min(cut(start, PIECE), end)
+        yield fetch(start, stop)
+        start = stop

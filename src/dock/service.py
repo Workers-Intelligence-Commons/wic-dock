@@ -2,10 +2,13 @@
 read and checked here, and done by dock.store and dock.runs."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
+import tempfile
 from compression import zstd
+from importlib.metadata import version
 
 import anyio
 from anyio.to_thread import run_sync
@@ -15,17 +18,27 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 
-from .errors import DockError, DockSettingError, Invalid, MissingFile, RangeNotSatisfiable, Unauthorized, Unavailable
+from .errors import (Busy, DockError, DockSettingError, FileTooLarge, Invalid, MissingFile, RangeNotSatisfiable,
+                     RecordTooLarge, Unauthorized, Unavailable)
 from .kinds import Absent, Changed
 from .names import KEY, PLAIN_NAME, SHA256
 from .runs import Runs
 from .store import CONTENTS
 from .tokens import caller
+from .transfers import PIECE
 
-BLOCK = 4 << 20  # bytes of a request handed at once to the thread that stores them
-RANGE = re.compile(r"bytes=(?:(\d+)-(\d*)|-(\d+))")
+VERSION = version("wic-dock")
+FILE_MAX = 1 << 40  # bytes of one file, unless the settings say otherwise
+REQUESTS_MAX = 512  # requests under way at once, unless the settings say otherwise
+BLOCK = 1 << 20  # bytes of a request handed at once to the thread that stores them
+SENT = 256 << 10  # bytes of an answer handed at once to the connection, which holds them until its reader takes them
+HELD = 256 << 10  # bytes of a JSON answer kept in memory while it is sent; a longer one waits on the disk
+LARGE = 1 << 20  # stored bytes from which records are read and written one at a time
+DROPPED, DROPPING = 1 << 30, 60  # bytes and seconds a caller may still send once its request was refused
+ANSWER = 20  # seconds what the dock keeps its files on has to say that it is there
+RANGE = re.compile(r"bytes=(?:([0-9]+)-([0-9]*)|-([0-9]+))")
 NAME = re.compile(PLAIN_NAME)
-BYTES, JSON = "application/octet-stream", "application/json"
+BYTES, JSON, PROBLEM = "application/octet-stream", "application/json", "application/problem+json"
 FAST = -5  # zstd's level for bytes the dock keeps as they are, since they do not shrink
 
 log = logging.getLogger("dock")
@@ -43,7 +56,8 @@ class Pieces(StreamingResponse):
         try:
             await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
             while (piece := await run_sync(next, self.pieces, None)) is not None:
-                await send({"type": "http.response.body", "body": bytes(piece), "more_body": True})
+                for at in range(0, len(piece), SENT):
+                    await send({"type": "http.response.body", "body": bytes(piece[at:at + SENT]), "more_body": True})
             await send({"type": "http.response.body", "body": b"", "more_body": False})
         finally:
             with anyio.CancelScope(shield=True):
@@ -54,7 +68,8 @@ class Body:
     """A request's body, read once."""
 
     def __init__(self, request):
-        self.receive, self.over = request.receive, False
+        self.receive, self.over, self.received = request.receive, False, 0
+        self.said = int(request.headers.get("content-length", 0))
         self.asked_first = "expect" in request.headers  # such a caller sends its body only once it is read
 
     async def blocks(self):
@@ -65,12 +80,15 @@ class Body:
                 yield bytes(held)
                 held.clear()
 
-    async def into(self, gathered):
+    async def into(self, gathered, most, refusal=FileTooLarge):
         """Hand the body to gathered.write, one block written while the next
-        one comes."""
+        one comes. The refusal is raised for one of more than most bytes, as
+        soon as that is known."""
+        self._check(self.said, most, refusal)
         writing = None
         try:
             async for block in self.blocks():
+                self._check(self.received, most, refusal)
                 if writing is not None:
                     await writing
                 writing = asyncio.ensure_future(run_sync(gathered.write, block))
@@ -81,25 +99,41 @@ class Body:
                 with anyio.CancelScope(shield=True):
                     await asyncio.wait([writing])
 
-    async def drop(self):
+    @staticmethod
+    def _check(size, most, refusal):
+        if size > most:
+            raise refusal(f"the body has more than the {most} bytes the dock takes")
+
+    async def drop(self) -> bool:
         """Read what is left, so a caller refused while it sends gets the
-        answer instead of a cut connection."""
-        while not self.over and not self.asked_first:
-            await self._next()
+        answer instead of a cut connection. False when it does not end soon:
+        the connection cannot serve another request."""
+        try:
+            async with asyncio.timeout(DROPPING):
+                self.received = 0
+                while not self.over and not self.asked_first and self.received <= DROPPED:
+                    await self._next()
+        except (TimeoutError, ClientDisconnect):
+            pass
+        return self.over
 
     async def _next(self) -> bytes:
         message = await self.receive()
         if message["type"] == "http.disconnect":
             self.over = True
             raise ClientDisconnect()
-        self.over = not message.get("more_body", False)
-        return message.get("body", b"")
+        self.over, data = not message.get("more_body", False), message.get("body", b"")
+        self.received += len(data)
+        return data
 
 
 class Service:
-    def __init__(self, store, tokens):
+    def __init__(self, store, tokens, file_max=FILE_MAX, requests_max=REQUESTS_MAX):
         """tokens: {sha256 of a token: its caller's name} of who may write."""
         self.store, self.runs, self.tokens = store, Runs(store), tokens
+        self.file_max, self.requests_max, self.under_way = file_max, requests_max, 0
+        self.one_large = anyio.CapacityLimiter(1)
+        self.asking, self.asked_store = anyio.CapacityLimiter(1), None  # for health, which other requests never delay
         served = {
             "/v1/health": {"GET": self.health},
             "/v1/files": {"GET": self.list_files},
@@ -115,10 +149,27 @@ class Service:
             "/v1/runs/{run}/files/{name}/lines": {"POST": self.append_run_lines},
             "/v1/runs/{run}/end": {"POST": self.end_run},
         }
-        self.app = Starlette(
+        self.app = self._counted(Starlette(
             routes=[Route(path, self._endpoint(methods), methods=list(methods)) for path, methods in served.items()],
-            exception_handlers={HTTPException: self._no_route})
-        self.app.router.redirect_slashes = False
+            exception_handlers={HTTPException: self._no_route}))
+
+    def _counted(self, app):
+        """The app, answering Busy past requests_max requests under way. Who
+        asks whether the dock is there gets an answer all the same."""
+        app.router.redirect_slashes = False
+
+        async def counted(scope, receive, send):
+            if self.under_way >= self.requests_max and scope["path"] != "/v1/health":
+                problem = _problem(Busy(f"{self.requests_max} requests are under way: ask again later"),
+                                   Request(scope), {"Retry-After": "5"})
+                await problem(scope, receive, send)
+                return
+            self.under_way += 1
+            try:
+                await app(scope, receive, send)
+            finally:
+                self.under_way -= 1
+        return counted
 
     def _endpoint(self, methods):
         async def answer(request: Request) -> Response:
@@ -129,6 +180,10 @@ class Service:
                     raise Invalid(f"{request.url.path} takes no {request.method}")
                 if writes and who is None:
                     raise Unauthorized("writing needs a token of this dock, as Authorization: Bearer TOKEN")
+                if writes and request.headers.get("content-encoding", "identity") != "identity":
+                    raise Invalid("the dock takes bytes as they are, and compresses them itself")
+                if writes:
+                    self.store.held()
                 if not self.store.kind.ahead:  # a bucket that does not answer says so in the request itself
                     await run_sync(self.store.ready)
                 response = await methods[request.method](request, *([body] if writes else []))
@@ -136,32 +191,36 @@ class Service:
                 log.warning("%s sent only a part of %s %s", who, request.method, _asked(request))
                 return Response(status_code=400)  # nobody reads it
             except Exception as error:
-                problem = _problem(error, request)
-                if request.method == "HEAD":
-                    return Response(status_code=problem.status_code)
-                try:
-                    await body.drop()
-                except ClientDisconnect:
-                    pass
-                return problem
+                return await _refused(error, request, body)
             if writes:
                 log.info("%s: %s %s", who, request.method, _asked(request))
             return response
         return answer
 
     async def _no_route(self, request, error):
-        body = Body(request)
-        try:
-            await body.drop()
-        except ClientDisconnect:
-            pass
         if error.status_code == 404:
-            return _problem(MissingFile(f"the dock has nothing at {request.url.path}"), request)
-        return _problem(Invalid(f"{request.url.path} takes no {request.method}"), request)
+            refusal = MissingFile(f"the dock has nothing at {request.url.path}")
+        else:
+            refusal = Invalid(f"{request.url.path} takes no {request.method}")
+        return await _refused(refusal, request, Body(request))
 
     async def health(self, request):
-        await run_sync(self.store.ready)
-        return Response(status_code=204)
+        """Those who ask at once share one question to the store."""
+        if self.asked_store is None:
+            self.asked_store = asyncio.ensure_future(run_sync(self.store.ready, limiter=self.asking))
+            self.asked_store.add_done_callback(self._answered)
+        try:
+            async with asyncio.timeout(ANSWER):
+                await asyncio.shield(self.asked_store)
+        except TimeoutError:
+            raise Unavailable(f"what the dock keeps its files on did not answer within {ANSWER} s") from None
+        self.store.held()
+        return Response(status_code=204, headers={"Service-Version": VERSION})
+
+    def _answered(self, asked):
+        self.asked_store = None
+        if not asked.cancelled():
+            asked.exception()  # those who asked got it
 
     # Files and contents
 
@@ -171,13 +230,13 @@ class Service:
             raise Invalid(f"limit is a number from 1 to 10000, not {limit!r}")
         files, after = await run_sync(self.store.page, _query(request, "prefix"), request.query_params.get("after", ""),
                                       int(limit))
-        return _json(request, {"files": files, "after": after})
+        return await self._json(request, {"files": files, "after": after})
 
     async def list_folders(self, request):
         prefix = _query(request, "prefix")
         if not prefix.endswith("/"):
             raise Invalid(f"prefix ends with a slash, unlike {prefix!r}")
-        return _json(request, await run_sync(self.store.folders, prefix))
+        return await self._json(request, await run_sync(self.store.folders, prefix))
 
     async def head_file(self, request):
         try:
@@ -209,12 +268,12 @@ class Service:
         headers["Content-Length"] = str(stored.size)
         return Pieces(_begun(stored.pieces()), headers)
 
-    def _found(self, key, use):
+    def _found(self, key, use, find=None):
         """use(the file under key), again when the file was replaced or
         removed before use had its first bytes."""
         for _ in range(5):
             try:
-                return use(self.store.find(key))
+                return use((find or self.store.find)(key))
             except (Absent, Changed):
                 continue
         raise Unavailable(f"{key} is replaced again and again")
@@ -225,10 +284,10 @@ class Service:
         if sha256 is not None and not SHA256.fullmatch(sha256):
             raise Invalid("sha256 is 64 lowercase hexadecimal digits")
         with self.store.gather() as gathered:
-            await body.into(gathered)
+            await body.into(gathered, self.file_max)
             kept = await run_sync(self.store.keep, key, gathered, sha256)
         self.runs.forget(key)
-        return _json(request, kept)
+        return await self._json(request, kept)
 
     async def delete_file(self, request, body):
         key = _file_key(request)
@@ -239,52 +298,40 @@ class Service:
     # Records and results
 
     async def get_record(self, request):
-        return _json(request, await run_sync(self.store.get_record, _file_key(request)))
+        key = _file_key(request)
+        stored = await run_sync(self.store.find_record, key)
+        if max(stored.size, stored.stored) < LARGE:
+            return await self._json(request, await run_sync(self.store.get_record, key))
+        async with self.one_large:
+            return await self._json(request, await run_sync(self.store.get_record, key))
 
     async def put_record(self, request, body):
         key = _file_key(request)
-        data = b"".join([block async for block in body.blocks()])
-        record = await run_sync(self.store.put_record, key, await run_sync(_record, data))
-        self.runs.forget(key)
-        return _json(request, record)
+        with self.store.gather(packed=False) as gathered:
+            await body.into(gathered, self.store.record_max, RecordTooLarge)
+            async with self.one_large if gathered.bytes >= LARGE else contextlib.nullcontext():
+                record = await run_sync(self._keep_record, key, gathered)
+                self.runs.forget(key)
+                return await self._json(request, record)
+
+    def _keep_record(self, key, gathered):
+        gathered.close()
+        return self.store.put_record(key, _record(gathered.path("plain").read_bytes()))
 
     async def get_result(self, request):
-        held, size, made_by = await run_sync(self.store.result, _result_key(request))
-        headers = {"Content-Type": BYTES, "Vary": "Accept-Encoding"}
-        pieces = _read(held)
-        if size and _takes_zstd(request):
-            headers["Content-Encoding"] = "zstd"
-            pieces = _compressed(pieces)
-        else:
-            headers["Content-Length"] = str(size)
-        response = Pieces(pieces, headers)
+        return await run_sync(self._found, _result_key(request), lambda result: self._result(request, *result),
+                              self.store.result)
+
+    def _result(self, request, stored, start, made_by):
+        response = self._bytes(request, stored.pieces(start), stored.size - start)
         if made_by:
             response.raw_headers.append((b"made-by", made_by.encode()))
         return response
 
-    async def put_result(self, request, body):
-        key, made_by = _result_key(request), request.query_params.get("made_by")
-        if made_by is not None and not (re.fullmatch(r"\S+", made_by) and made_by.isprintable()):
-            raise Invalid("made_by is one word")
-        with self.store.gather(packed=False) as gathered:
-            await body.into(gathered)
-            return _json(request, await run_sync(self.store.keep_result, key, gathered, made_by))
-
-    # Runs
-
-    async def list_runs(self, request):
-        return _json(request, await run_sync(self.runs.names))
-
-    async def list_run_files(self, request):
-        return _json(request, await run_sync(self.runs.files, _name(request, "run")))
-
-    async def read_run_file(self, request):
-        run, name, cursor = _name(request, "run"), _name(request, "name"), request.query_params.get("cursor")
-        return await run_sync(self._run_file, request, run, name, cursor)
-
-    def _run_file(self, request, run, name, cursor):
-        pieces, size, following = self.runs.read(run, name, cursor)
-        headers = {"Content-Type": BYTES, "Next-Cursor": following, "Vary": "Accept-Encoding"}
+    @staticmethod
+    def _bytes(request, pieces, size, headers=None):
+        """The pieces, size bytes in all, compressed when the caller takes it."""
+        headers = {"Content-Type": BYTES, "Vary": "Accept-Encoding", **(headers or {})}
         if size and _takes_zstd(request):
             headers["Content-Encoding"] = "zstd"
             pieces = _compressed(pieces)
@@ -292,10 +339,34 @@ class Service:
             headers["Content-Length"] = str(size)
         return Pieces(_begun(pieces), headers)
 
+    async def put_result(self, request, body):
+        key, made_by = _result_key(request), request.query_params.get("made_by")
+        if made_by is not None and not (re.fullmatch(r"\S+", made_by) and made_by.isprintable()):
+            raise Invalid("made_by is one word")
+        with self.store.gather(packed=False) as gathered:
+            await body.into(gathered, self.file_max)
+            return await self._json(request, await run_sync(self.store.keep_result, key, gathered, made_by))
+
+    # Runs
+
+    async def list_runs(self, request):
+        return await self._json(request, await run_sync(self.runs.names))
+
+    async def list_run_files(self, request):
+        return await self._json(request, await run_sync(self.runs.files, _name(request, "run")))
+
+    async def read_run_file(self, request):
+        run, name, cursor = _name(request, "run"), _name(request, "name"), request.query_params.get("cursor")
+        return await run_sync(self._run_file, request, run, name, cursor)
+
+    def _run_file(self, request, run, name, cursor):
+        pieces, size, following = self.runs.read(run, name, cursor)
+        return self._bytes(request, pieces, size, {"Next-Cursor": following})
+
     async def write_run_file(self, request, body):
         run, name = _name(request, "run"), _name(request, "name")
         with self.store.gather(plain=False) as gathered:
-            await body.into(gathered)
+            await body.into(gathered, self.file_max)
             await run_sync(self.runs.write, run, name, gathered)
         return Response(status_code=204)
 
@@ -307,13 +378,33 @@ class Service:
         if not re.fullmatch(r"[0-9]{1,18}", sequence) or int(sequence) < 1:
             raise Invalid(f"sequence is a number from 1, not {sequence!r}")
         with self.store.gather(packed=False) as gathered:
-            await body.into(gathered)
+            await body.into(gathered, self.file_max)
             await run_sync(self.runs.append, run, name, writer, int(sequence), gathered)
         return Response(status_code=204)
 
     async def end_run(self, request, body):
         await run_sync(self.runs.end, _name(request, "run"))
         return Response(status_code=204)
+
+    async def _json(self, request, value) -> Response:
+        return await run_sync(self._json_now, request, value)
+
+    def _json_now(self, request, value):
+        """The value as the answer. A long one is not held in memory for as
+        long as its reader takes."""
+        data, headers = json.dumps(value).encode(), {"Vary": "Accept-Encoding"}
+        size, encoded = len(data), _takes_zstd(request)
+        if encoded or size > HELD:
+            packed = zstd.compress(data)
+            if encoded:
+                data, headers["Content-Encoding"] = packed, "zstd"
+        if len(data) <= HELD:
+            return Response(data, media_type=JSON, headers=headers)
+        waiting = tempfile.TemporaryFile(dir=self.store.folder)
+        waiting.write(packed)
+        waiting.seek(0)
+        headers |= {"Content-Type": JSON, "Content-Length": str(len(data))}
+        return Pieces(_read(waiting) if encoded else _decompressed(_read(waiting)), headers)
 
 
 # What a request says
@@ -406,14 +497,19 @@ def _asked(request) -> str:
 
 # What is answered
 
-def _json(request, value) -> Response:
-    data, headers = json.dumps(value).encode(), {"Vary": "Accept-Encoding"}
-    if _takes_zstd(request):
-        data, headers["Content-Encoding"] = zstd.compress(data), "zstd"
-    return Response(data, media_type=JSON, headers=headers)
+async def _refused(error, request, body) -> Response:
+    """The answer for what went wrong with a request that may still be coming."""
+    if request.method == "HEAD":
+        return Response(status_code=_problem(error, request).status_code)
+    ended = await body.drop()
+    return _problem(error, request, {} if ended else {"Connection": "close"})
 
 
-def _problem(error, request) -> Response:
+def problem_body(error) -> bytes:
+    return json.dumps({"status": error.status, "code": error.code, "detail": str(error)}).encode()
+
+
+def _problem(error, request, headers=None) -> Response:
     """The answer for what went wrong. What the store or this program says of
     itself goes to the log, never to the caller."""
     from botocore.exceptions import BotoCoreError, ClientError
@@ -425,25 +521,24 @@ def _problem(error, request) -> Response:
         else:
             log.error("%s %s", request.method, _asked(request), exc_info=error)
             error = DockError("the dock failed: its log says why")
-    headers = {}
+    headers = dict(headers or {})
     if isinstance(error, Unauthorized):
         headers["WWW-Authenticate"] = "Bearer"
     if isinstance(error, RangeNotSatisfiable):
         headers["Content-Range"] = f"bytes */{error.size}"
-    return Response(json.dumps({"status": error.status, "code": error.code, "detail": str(error)}), error.status,
-                    headers, "application/problem+json")
+    return Response(problem_body(error), error.status, headers, PROBLEM)
 
 
 def _begun(pieces):
     """The same pieces, the first made now: what stops it is still answered
     as a problem."""
     pieces = iter(pieces)
-    first = next(pieces, None)
+    first = [piece for piece in (next(pieces, None),) if piece is not None]
 
     def all_of_them():
         try:
-            if first is not None:
-                yield first
+            if first:
+                yield first.pop()
                 yield from pieces
         finally:
             getattr(pieces, "close", lambda: None)()
@@ -451,7 +546,9 @@ def _begun(pieces):
 
 
 def _compressed(pieces, level=3):
-    compressor = zstd.ZstdCompressor(level)
+    # as little memory for each reader as compresses well: 2^19 bytes looked back at
+    compressor = zstd.ZstdCompressor(options={zstd.CompressionParameter.compression_level: level,
+                                              zstd.CompressionParameter.window_log: 19})
     for piece in pieces:
         if data := compressor.compress(piece):
             yield data
@@ -460,5 +557,14 @@ def _compressed(pieces, level=3):
 
 def _read(file):
     with file:
-        while data := file.read(BLOCK):
+        while data := file.read(SENT):
             yield data
+
+
+def _decompressed(pieces):
+    """The bytes of one zstd frame, in pieces of at most PIECE bytes."""
+    reader = zstd.ZstdDecompressor()
+    for piece in pieces:
+        yield reader.decompress(piece, max_length=PIECE)
+        while not reader.eof and not reader.needs_input:
+            yield reader.decompress(b"", max_length=PIECE)

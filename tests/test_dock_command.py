@@ -80,3 +80,58 @@ def test_the_command_says_what_to_set(tmp_path, monkeypatch, capsys):
     assert main(["put", "a", "a"]) == 1
     said = capsys.readouterr().err
     assert "DOCK_TOKEN" in said and "cret" not in said
+
+
+@pytest.mark.parametrize("address, sent", [("http://dock.example", False), ("http://10.0.0.7:8001", False), ("http://0.0.0.0:1", False),
+                                           ("http://localhost.example", False), ("http://127.0.0.1.example", False),
+                                           ("https://dock.example", True), ("http://127.0.0.9:1", True),
+                                           ("http://[::1]:1", True), ("http://localhost:1", True)])
+def test_a_token_leaves_this_machine_only_encrypted(asked, monkeypatch, capsys, address, sent):
+    import httpx
+
+    reached = []
+
+    def ask(self, request, **_):
+        reached.append((str(request.url), request.headers.get("authorization")))
+        raise httpx.ConnectError("not in this test")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", ask)
+    monkeypatch.setenv("DOCK", address)
+    (asked / "a").write_bytes(b"a")
+    assert main(["put", "a", str(asked / "a")]) == 1
+    assert bool(reached) == sent
+    if not sent:
+        assert "DOCK_TOKEN_IN_CLEAR" in capsys.readouterr().err
+        monkeypatch.setenv("DOCK_TOKEN_IN_CLEAR", "yes")  # a VPN
+        assert main(["put", "a", str(asked / "a")]) == 1 and reached
+
+
+def test_a_token_goes_to_this_machine_past_any_proxy(asked, dock, monkeypatch):
+    for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
+    (asked / "a").write_bytes(b"a")
+    assert main(["put", "a", str(asked / "a")]) == 0
+    assert dock.get("a").content == b"a"
+
+
+def test_an_answer_that_grows_a_great_deal_is_never_held_whole(asked, dock):
+    """A few KiB of zstd can hold hundreds of MiB."""
+    import tracemalloc
+
+    size = 300 << 20
+    sent = dock.client.put("/v1/file?key=zeros", content=(bytes(1 << 20) for _ in range(size >> 20)))
+    assert sent.status_code == 200
+    tracemalloc.start()
+    try:
+        assert main(["fetch", "zeros", "--out", str(asked / "zeros")]) == 0
+        assert tracemalloc.get_traced_memory()[1] < 40 << 20
+    finally:
+        tracemalloc.stop()
+    assert (asked / "zeros").stat().st_size == size
+
+
+def test_the_help_and_a_wrong_command_line(capsys):
+    for line, status in ((["--help"], 0), (["serve", "--help"], 0), ([], 2), (["what"], 2), (["put", "a"], 2)):
+        with pytest.raises(SystemExit) as ended:
+            main(line)
+        assert ended.value.code == status
