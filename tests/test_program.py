@@ -35,10 +35,14 @@ def refusal(program, **settings):
     ({"DOCK_MAX_RECORD_BYTES": "-1"}, "DOCK_MAX_RECORD_BYTES is a whole number above 0"),
     ({"DOCK_STALL_SECONDS": "x"}, "DOCK_STALL_SECONDS is a whole number above 0"),
     ({"DOCK_TOKENS": "/nowhere/tokens"}, "cannot be read"),
+    ({"DOCK_STORE": "s3://bucket/p", "DOCK_STORE_ACCESS_KEY_ID": "k", "DOCK_STORE_SECRET_ACCESS_KEY": "s",
+      "DOCK_STORE_ENDPOINT_URL": "http://127.0.0.1:9"}, "the store s3://bucket/p cannot be used with these settings"),
 ], ids=["no store", "a path", "no folder", "no keys", "no tokens", "tokens twice", "a caller that is not one",
-        "no request at once", "bytes in words", "bytes below 0", "no number of seconds", "no tokens file"])
+        "no request at once", "bytes in words", "bytes below 0", "no number of seconds", "no tokens file",
+        "a bucket that does not answer"])
 def test_it_says_what_it_needs_to_start(program, settings, says):
-    assert says in refusal(program, **settings)
+    said = refusal(program, **settings)
+    assert says in said and "Traceback" not in said
 
 
 def test_a_store_is_served_by_one_service_at_a_time_and_a_dead_one_leaves_it(program):

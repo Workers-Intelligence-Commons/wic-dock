@@ -117,7 +117,12 @@ def open_store(environ=None, env_file=".env") -> Store:
         store = Store(kind, own / "incoming", Claim(kind, own, _stop), record_max)
     else:
         raise DockSettingError(f"{STORE} is file:///path or s3://bucket/prefix, not {url!r}")
-    store.open()
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    try:
+        store.open()
+    except (BotoCoreError, ClientError) as error:
+        raise DockSettingError(f"the store {url} cannot be used with these settings: {error}") from None
     return store
 
 

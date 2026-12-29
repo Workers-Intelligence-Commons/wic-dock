@@ -527,7 +527,7 @@ class Bucket:
             self.client.delete_object(Bucket=self.bucket, Key=self.key(key))  # S3 answers the same when absent
 
     def ready(self):
-        self.asking.list_objects_v2(Bucket=self.bucket, MaxKeys=1)
+        self.asking.list_objects_v2(Bucket=self.bucket, Prefix=self.key(""), MaxKeys=1)
 
 
 def _code(error) -> str:
