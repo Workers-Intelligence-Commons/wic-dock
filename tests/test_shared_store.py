@@ -8,7 +8,7 @@ from compression import zstd
 
 import pytest
 
-from dock import blocks
+from dock import blocks, claim
 from dock.claim import Claim
 from dock.kinds import Bucket, Folder
 from dock.store import Store
@@ -158,6 +158,7 @@ def test_the_files_and_uploads_of_another_program_stay_as_they_are(shared, tmp_p
     for key, data in (("ours", TEXT), ("ours/too", NOISE), ("a.tar/below", TEXT), ("backups/db.sql", TEXT), ("large", large)):
         assert shared.put(key, data).status_code == 200
         assert shared.get(key).content == data
+    assert not list(tmp_path.glob("uploads/*"))  # none is under way any more
     shared.restart()
     for key in ("ours", "ours/too", "a.tar/below", "backups/db.sql", "large"):
         assert shared.client.delete("/v1/file", params={"key": key}).status_code == 204
@@ -184,7 +185,10 @@ def test_only_the_uploads_the_service_wrote_down_are_given_up(bucket, tmp_path, 
         patched.setattr(kind, "_give_up", lambda upload: None)  # as when the service is killed there
         with pytest.raises(ConnectionError):
             kind.write("file", source)
-    numbers = lambda: {one["UploadId"] for one in bucket.list_multipart_uploads(Bucket="wic-test").get("Uploads") or []}
+
+    def numbers():
+        return {one["UploadId"] for one in bucket.list_multipart_uploads(Bucket="wic-test").get("Uploads") or []}
+
     assert len(numbers()) == 2
     (tmp_path / "uploads" / "cut").write_text('{"Bucket": "wic-t')
     again = Bucket(bucket, "wic-test", "p", notes=tmp_path / "uploads")
@@ -234,7 +238,7 @@ def test_a_second_service_is_refused_before_it_touches_what_the_first_is_writing
 
 def test_a_service_that_cannot_make_sure_it_is_alone_writes_nothing(bucket, tmp_path, monkeypatch):
     late = [0.0]
-    now = __import__("dock.claim", fromlist=["_now"])._now
+    now = claim._now
     monkeypatch.setattr("dock.claim._now", lambda: now() + late[0])
     served = Served(Bucket(bucket, "wic-test", "p"), tmp_path / "incoming")
     served.claim = lambda: Claim(served.kind, tmp_path, None)
