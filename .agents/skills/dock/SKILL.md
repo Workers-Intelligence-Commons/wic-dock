@@ -14,6 +14,31 @@ code. The dock imports no code of WPT, of `wpt_utils` or of another part, its
 tests included. `README.md` says how to run it and how its code
 is cut.
 
+The version is written in `pyproject.toml` and in `info.version` of the
+description, and a test holds the two together. Raise it with every change of
+the description that a caller can meet.
+
+## Nobody it does not know can cost it much
+
+Anyone may read, so anyone may try to exhaust it. Whatever a request makes the
+service hold (memory, a thread, a file, a connection) has a limit that does not
+grow with what is asked or with how slowly it is read. A limit stays far above
+what an honest caller sends, is said in the description, and refuses with a code
+of its own. A caller that is only slow is never cut.
+
+Measure such a limit on the running program: the tests of `tests/test_limits.py`
+read its memory while callers misbehave.
+
+## What was answered is kept
+
+An answer that says something is stored comes after the bytes and the name are
+on the disk. The service can be killed at any change it makes to the disk, and
+the next one finishes or removes what was under way. When you add a step that
+writes, `tests/test_cuts.py` must kill the service there.
+
+Docks filled by earlier versions still open. `tests/old_docks` holds some, with
+the program that made them: never make them again with newer code.
+
 ## An abstraction over places that hold files
 
 The dock is one interface over the different ways of holding files and
@@ -22,7 +47,8 @@ way is a kind of dock. Code above the dock never knows which kind it
 talks to, and works the same on all of them.
 
 A kind supplies only the basic file operations: write, read a range,
-look, replace if unchanged, list, delete. Everything else (the layout,
+look, list, delete. One key may be a file and the folder of others,
+whichever came first, and each kind makes that hold. Everything else (the layout,
 compression, checks) is built on top of them once, the same for every
 kind. Adding a kind means supplying those operations and nothing more.
 

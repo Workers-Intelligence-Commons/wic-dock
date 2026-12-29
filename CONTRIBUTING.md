@@ -14,7 +14,8 @@ have the right to submit the change under the project's license.
 ## Checks
 
 ```sh
-uv run pytest
+uv run pytest -n 4 -m "not long and not docker"
 ```
 
-CI runs the same tests on every push and pull request.
+CI runs them on every push and pull request, and with them the tests marked
+`long` and `docker`, which `README.md` says how to run.

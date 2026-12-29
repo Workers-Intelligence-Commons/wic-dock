@@ -1,4 +1,4 @@
-# The tests, on every push and pull request.
+# The tests, on every push and pull request: the usual ones, the long ones and those that run containers.
 name: ci
 
 on:
@@ -10,8 +10,18 @@ permissions:
 
 jobs:
   test:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: usual, tests: '-n 4 -m "not long and not docker"'}
+          - {name: long, tests: "-n 4 -m long"}
+          - {name: bucket, tests: "-m docker tests/test_s3.py"}
+          - {name: compose, tests: "-m docker tests/test_compose.py"}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv run --locked pytest
+      - run: uv run --locked pytest ${{ matrix.tests }}
