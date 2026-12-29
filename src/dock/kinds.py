@@ -206,8 +206,9 @@ class Folder:
             sync_folder(folder)
 
     def _prune(self, folder):
-        """Remove the folder and those above it that hold nothing any more."""
-        while folder not in (self.root, self.beside) and not folder.is_symlink():
+        """Remove the folder and those above it that hold nothing any more. A
+        linked one stays, and those above it: it is no folder to rmdir."""
+        while folder not in (self.root, self.beside):
             try:
                 folder.rmdir()
             except OSError as error:

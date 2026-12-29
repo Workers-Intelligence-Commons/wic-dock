@@ -54,15 +54,15 @@ def everything(kind) -> dict:
             for path in kind.root.rglob("*") if ".local" not in path.parts and not path.is_dir()}
 
 
-def held(dock) -> dict:
-    """Every file the service lists, as it gives it."""
+def listed(dock) -> list[str]:
     keys = [one["key"] for one in dock.anyone.get("/v1/files", params={"prefix": ""}).json()["files"]]
     assert keys == sorted(set(keys))
-    small = []
-    while (page := dock.anyone.get("/v1/files", params={"prefix": "", "limit": 2, **({"after": small[-1]} if small else {})})
-           .json())["files"]:
-        small += [one["key"] for one in page["files"]]
-    assert small == keys
+    return keys
+
+
+def held(dock, keys=None) -> dict:
+    """Every file the service lists, or those of the keys, as it gives them."""
+    keys = listed(dock) if keys is None else keys
     found = {}
     for key in keys:
         answer = dock.get(key, **{"Accept-Encoding": "identity"})
@@ -83,6 +83,12 @@ def test_opening_an_old_dock_changes_nothing_and_gives_every_file(dock):
     assert held(dock) == GIVEN
     dock.restart()
     assert held(dock) == GIVEN
+    keys, page = [], {"after": ""}
+    while page["after"] is not None:
+        after = {"after": page["after"]} if page["after"] else {}
+        page = dock.anyone.get("/v1/files", params={"prefix": "", "limit": 2, **after}).json()
+        keys += [one["key"] for one in page["files"]]
+    assert keys == sorted(GIVEN)
     assert everything(dock.kind) == before
 
 
@@ -94,13 +100,20 @@ def test_no_later_request_for_one_key_reaches_the_file_of_another(dock, data):
     dock.start()
     expected = dict(GIVEN)
     near = {key.removesuffix(".zst") for key in GIVEN} | {f"{key}.zst" for key in GIVEN}
+
+    def all_is_there(expected, key):
+        """With the bytes of the keys that are the same but for .zst, the only ones a file could be taken for."""
+        assert listed(dock) == sorted(expected), key
+        close = {one: data for one, data in expected.items() if one.partition(".zst")[0] == key.partition(".zst")[0]}
+        assert held(dock, close) == close, key
+
     for key in sorted(near - set(GIVEN)) + sorted(GIVEN):
         assert dock.get(key).status_code == (200 if key in GIVEN else 404), key
         assert dock.put(key, data).status_code == 200
-        assert held(dock) == expected | {key: data}, key
+        all_is_there(expected | {key: data}, key)
         assert dock.client.delete("/v1/file", params={"key": key}).status_code == 204
         expected.pop(key, None)
-        assert held(dock) == expected, key
+        all_is_there(expected, key)
     assert everything(dock.kind) == {}
 
 
@@ -119,7 +132,7 @@ def test_a_compressed_file_an_old_dock_lost_the_end_of_is_said(dock, caplog):
 
 @pytest.fixture(params=["folder", "bucket", "bucket without prefix"])
 def shared(request, tmp_path):
-    """A dock where another program has files already: (the dock, their names in it, how they are)."""
+    """A dock where another program has files already. before: how they were when no service had started."""
     if request.param == "folder":
         (tmp_path / "dock").mkdir()
         kind = Folder(tmp_path / "dock")
@@ -141,7 +154,9 @@ def shared(request, tmp_path):
         for key in ("p/theirs", "photos/big.raw"):
             begun = kind.client.create_multipart_upload(Bucket="wic-test", Key=key)
             kind.client.upload_part(Bucket="wic-test", Key=key, UploadId=begun["UploadId"], PartNumber=1, Body=NOISE)
+    before = everything(kind)
     served = Served(kind, tmp_path / "incoming")
+    served.before = before
     yield served
     served.stop()
 
@@ -152,7 +167,6 @@ def under_way(kind) -> set:
 
 def test_the_files_and_uploads_of_another_program_stay_as_they_are(shared, tmp_path):
     kind = shared.kind
-    before = everything(kind)
     outside = {path: path.read_bytes() for path in (tmp_path / "outside").rglob("*.zst")}
     large = random.Random(9).randbytes(6 * MIB)
     for key, data in (("ours", TEXT), ("ours/too", NOISE), ("a.tar/below", TEXT), ("backups/db.sql", TEXT), ("large", large)):
@@ -160,10 +174,11 @@ def test_the_files_and_uploads_of_another_program_stay_as_they_are(shared, tmp_p
         assert shared.get(key).content == data
     assert not list(tmp_path.glob("uploads/*"))  # none is under way any more
     shared.restart()
+    assert not [key for key in held(shared) if key.startswith("linked/")]
     for key in ("ours", "ours/too", "a.tar/below", "backups/db.sql", "large"):
         assert shared.client.delete("/v1/file", params={"key": key}).status_code == 204
     shared.restart()
-    assert everything(kind) == before
+    assert everything(kind) == shared.before
     assert {path: path.read_bytes() for path in outside} == outside
     if isinstance(kind, Bucket):
         assert under_way(kind) == {"p/theirs", "photos/big.raw"}
