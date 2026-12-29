@@ -218,7 +218,7 @@ class Store:
         try:  # packed by its writer, so whole, and not cut in the frames of a compressed file
             if zstd.get_frame_info(found.raw(0, 32)).decompressed_size == blocks.FRAME:
                 return False
-            reader, ended = zstd.ZstdDecompressor(), False
+            reader = zstd.ZstdDecompressor()
             for piece in found.pieces():
                 while piece:
                     if reader.eof:
