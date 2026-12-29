@@ -1,0 +1,53 @@
+# The dock on this machine: docker compose up -d
+# With HTTPS, for other machines: docker compose --profile https up -d
+# Every value comes from .env, which .env.example describes.
+name: wic-dock
+
+services:
+  dock:
+    build: .
+    init: true
+    restart: unless-stopped
+    user: "${DOCK_USER:-1000:1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # an upload under way has 30 seconds to end once the service is asked to stop
+    stop_grace_period: 45s
+    ports: ["127.0.0.1:${DOCK_PORT:-8001}:8001"]
+    volumes: ["${DOCK_DATA:-data}:/data"]
+    environment:
+      DOCK_CALLERS: ${DOCK_CALLERS:?in .env, name who may write and the sha256 of their token}
+      DOCK_STORE: ${DOCK_STORE:-file:///data}
+      DOCK_STORE_ACCESS_KEY_ID: ${DOCK_STORE_ACCESS_KEY_ID:-}
+      DOCK_STORE_SECRET_ACCESS_KEY: ${DOCK_STORE_SECRET_ACCESS_KEY:-}
+      DOCK_STORE_SESSION_TOKEN: ${DOCK_STORE_SESSION_TOKEN:-}
+      DOCK_STORE_ENDPOINT_URL: ${DOCK_STORE_ENDPOINT_URL:-}
+      DOCK_STORE_REGION: ${DOCK_STORE_REGION:-}
+      DOCK_MAX_FILE_BYTES: ${DOCK_MAX_FILE_BYTES:-}
+      DOCK_MAX_RECORD_BYTES: ${DOCK_MAX_RECORD_BYTES:-}
+      DOCK_MAX_REQUESTS: ${DOCK_MAX_REQUESTS:-}
+      DOCK_STALL_SECONDS: ${DOCK_STALL_SECONDS:-}
+
+  caddy:
+    image: caddy:2.10@sha256:c3d7ee5d2b11f9dc54f947f68a734c84e9c9666c92c88a7f30b9cba5da182adb
+    profiles: [https]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    depends_on: {dock: {condition: service_healthy}}
+    ports: ["${HTTP_PORT:-80}:80", "${HTTPS_PORT:-443}:443", "${HTTPS_PORT:-443}:443/udp"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy-data:/data", "caddy-config:/config"]
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+
+volumes:
+  data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  # a program run by another compose file on this machine joins it and asks http://dock:8001
+  default:
+    name: ${DOCK_NETWORK:-wic-dock}

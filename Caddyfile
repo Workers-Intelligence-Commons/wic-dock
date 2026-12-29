@@ -1,0 +1,11 @@
+# HTTPS in front of the dock, with a certificate Caddy gets and renews for DOMAIN.
+{$DOMAIN} {
+	reverse_proxy dock:8001 {
+		# an answer goes on as it comes
+		flush_interval -1
+		transport http {
+			# the dock closes a connection left idle for 5 seconds
+			keepalive 2s
+		}
+	}
+}
