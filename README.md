@@ -19,7 +19,7 @@ printf %s "$(cat token)" | sha256sum
 ```
 
 Copy `.env.example` to `.env`, and give `DOCK_CALLERS` a name for that program
-followed by the line of digits the second command printed:
+followed by the 64 characters the second command printed:
 
 ```
 DOCK_CALLERS=me 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
@@ -49,7 +49,7 @@ uv run --locked --no-dev dock serve
 
 ## A first request
 
-Anything a program can send over HTTP goes there. `key` names the file:
+The dock stores a file under the key its caller gives it:
 
 ```sh
 curl -T README.md -H "Authorization: Bearer $(cat token)" "http://127.0.0.1:8001/v1/file?key=notes/readme.md"

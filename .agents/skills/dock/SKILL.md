@@ -18,7 +18,7 @@ The version is written in `pyproject.toml` and in `info.version` of the
 description, and a test holds the two together. Raise it with every change of
 the description that a caller can meet.
 
-## Nobody it does not know can cost it much
+## No caller can cost it much
 
 Anyone may read, so anyone may try to exhaust it. Whatever a request makes the
 service hold (memory, a thread, a file, a connection) has a limit that does not
