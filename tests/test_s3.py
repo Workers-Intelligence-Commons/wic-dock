@@ -5,6 +5,7 @@ import hashlib
 import json
 import random
 import re
+import secrets
 import signal
 import socket
 import subprocess
@@ -28,7 +29,9 @@ WAITED = 90
 
 
 def docker(*args) -> str:
-    return subprocess.run(["docker", *args], check=True, capture_output=True, text=True, timeout=300).stdout.strip()
+    ended = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=300)
+    assert ended.returncode == 0, ended.stderr
+    return ended.stdout.strip()
 
 
 def until(true, seconds=60):
@@ -46,11 +49,20 @@ def s3(tmp_path_factory):
     config.write_text(json.dumps({"identities": [{"name": "dock", "actions": ["Admin", "Read", "Write", "List"], "credentials": [
         {"accessKey": KEYS["access_key_id"], "secretKey": KEYS["secret_access_key"]}]}]}))
     config.chmod(0o644)
-    name = docker("run", "-d", "--rm", "--label", "essai-dock", "-m", "1g", "-p", "127.0.0.1::8333", "-v",
-                  f"{config}:/s3.json:ro", IMAGE, "server", "-dir=/data", "-s3", "-s3.config=/s3.json", "-volume.max=30",
-                  "-master.volumeSizeLimitMB=512")
+    name = f"essai-dock-s3-{secrets.token_hex(3)}"
+    for left in reversed(range(5)):
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = free.getsockname()[1]
+        try:
+            docker("run", "-d", "--name", name, "--label", "essai-dock", "-m", "1g", "-p", f"127.0.0.1:{port}:8333", "-v",
+                   f"{config}:/s3.json:ro", IMAGE, "server", "-dir=/data", "-s3", "-s3.config=/s3.json", "-volume.max=30",
+                   "-master.volumeSizeLimitMB=512")
+            break
+        except AssertionError as error:  # another program took the port meanwhile
+            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True, timeout=60)
+            if not left or "address already in use" not in str(error):
+                raise
     try:
-        port = int(docker("port", name, "8333").split(":")[-1])
         client = s3_client(KEYS | {"endpoint_url": f"http://127.0.0.1:{port}"})
 
         def made():
