@@ -85,6 +85,9 @@ class _Connection(HttpToolsProtocol):
             super().on_header(name, value)
 
     def on_headers_complete(self):
+        if self.parser.get_http_version() not in ("1.0", "1.1"):  # one that names no version is of HTTP/0.9
+            self.refusal = Invalid("the dock speaks HTTP/1.1")
+            raise self.refusal
         self.reading, self.around = False, 0
         super().on_headers_complete()
 

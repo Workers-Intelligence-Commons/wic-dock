@@ -81,6 +81,15 @@ def test_bytes_that_are_no_request_get_a_problem_or_nothing(dock, link, said):
     assert dock.anyone.get("/v1/health").status_code == 204
 
 
+@pytest.mark.parametrize("first_line", ["GET /v1/health", "PUT /v1/file?key=a", "GET /v1/health HTTP/2.0"])
+def test_a_request_of_another_http_is_refused(dock, link, first_line):
+    """One that names no version is of HTTP/0.9. It was answered as any other when its caller stayed to listen."""
+    with link(dock.url) as one:
+        status, headers, body = one.say(f"{first_line}\r\n\r\n").answer()
+        assert (status, json.loads(body)["code"]) == (400, "invalid")
+        assert one.rest() == b""
+
+
 def test_a_bad_request_after_a_good_one_does_not_reach_into_its_answer(dock, link):
     data = random.Random(1).randbytes(8 << 20)
     dock.put("file", data)
