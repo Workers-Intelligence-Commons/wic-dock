@@ -125,6 +125,40 @@ def test_a_kill_at_any_change_of_the_disk_loses_nothing_that_was_answered(progra
     assert n > 60  # the steps do change the disk that often
 
 
+@pytest.mark.parametrize("old, step", [(False, 1), (True, 17)], ids=["an empty one", "an old one"])
+def test_a_kill_while_it_starts_on_a_store_leaves_nothing_to_the_next_start(program, old, step):
+    """The first start on a store writes in it, and brings an older one up to date."""
+    import zipfile
+
+    from tests.test_old_docks import HERE
+
+    dock, armed = program.folder / "dock", program.folder / "armed"
+    armed.touch()
+    given = json.loads((HERE / "before-split.json").read_text())["folder"]["files"] if old else {}
+    for n in range(0, 1000, step):
+        shutil.rmtree(dock)
+        dock.mkdir()
+        if old:
+            with zipfile.ZipFile(HERE / "before-split-folder.zip") as packed:
+                packed.extractall(dock)
+        try:
+            program.start(code=KILLED.format(n=n, armed=str(armed)))
+        except AssertionError:
+            ended = False
+        else:
+            program.kill()
+            ended = True
+        program.start()
+        with program.client() as client:
+            found = client.get("/v1/files", params={"prefix": "archives/"}).json()["files"]
+            assert [one["key"] for one in found] == sorted(key for key in given if key.startswith("archives/"))
+        program.kill()
+        assert not list(dock.glob(".partial-*")) and not list((dock / ".local" / "incoming").iterdir())
+        if ended:  # it now starts without a kill
+            break
+    assert ended and n > 3 * step
+
+
 def test_what_is_answered_is_on_the_disk_names_included(tmp_path, monkeypatch):
     """A power cut takes what was not synced. So a file is synced before it has its name, and its folder, with every
     folder made for it, after."""

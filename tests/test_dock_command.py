@@ -114,20 +114,41 @@ def test_a_token_goes_to_this_machine_past_any_proxy(asked, dock, monkeypatch):
     assert dock.get("a").content == b"a"
 
 
-def test_an_answer_that_grows_a_great_deal_is_never_held_whole(asked, dock):
-    """A few KiB of zstd can hold hundreds of MiB."""
+def test_an_answer_that_grows_a_great_deal_is_never_held_whole(tmp_path, monkeypatch):
+    """A server that is no dock sends a few KiB that hold 300 MiB, as one frame."""
+    import http.server
+    import threading
     import tracemalloc
+    from compression import zstd
 
     size = 300 << 20
-    sent = dock.client.put("/v1/file?key=zeros", content=(bytes(1 << 20) for _ in range(size >> 20)))
-    assert sent.status_code == 200
-    tracemalloc.start()
-    try:
-        assert main(["fetch", "zeros", "--out", str(asked / "zeros")]) == 0
-        assert tracemalloc.get_traced_memory()[1] < 40 << 20
-    finally:
-        tracemalloc.stop()
-    assert (asked / "zeros").stat().st_size == size
+    packer = zstd.ZstdCompressor()
+    sent = b"".join([packer.compress(bytes(1 << 20)) for _ in range(size >> 20)]) + packer.flush()
+    assert len(sent) < 1 << 20
+
+    class Hostile(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Encoding", "zstd")
+            self.send_header("Content-Length", str(len(sent)))
+            self.end_headers()
+            self.wfile.write(sent)
+
+        def log_message(self, *_):
+            pass
+
+    with http.server.HTTPServer(("127.0.0.1", 0), Hostile) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("DOCK", f"http://127.0.0.1:{server.server_port}")
+        tracemalloc.start()
+        try:
+            assert main(["fetch", "zeros", "--out", str(tmp_path / "zeros")]) == 0
+            assert tracemalloc.get_traced_memory()[1] < 40 << 20
+        finally:
+            tracemalloc.stop()
+            server.shutdown()
+    assert (tmp_path / "zeros").stat().st_size == size
 
 
 def test_the_help_and_a_wrong_command_line(capsys):

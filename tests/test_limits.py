@@ -7,6 +7,7 @@ import random
 import re
 import threading
 import time
+import tracemalloc
 from pathlib import Path
 
 import httpx
@@ -66,11 +67,14 @@ def test_a_file_larger_than_a_record_is_not_read_as_one(dock):
 
 def test_a_record_that_grows_as_it_is_stored_is_refused_before_it_grew():
     """Each value of a list takes a line, indented by how deep it is."""
-    deep = json.loads("[" * 200 + ",".join("0" * 100_000) + "]" * 200)
-    began = time.monotonic()
-    with pytest.raises(RecordTooLarge):
-        records.sealed({"a": deep}, MIB)
-    assert time.monotonic() - began < 2
+    deep = json.loads("[" * 200 + ",".join("0" * 400_000) + "]" * 200)  # 80 MB once indented
+    tracemalloc.start()
+    try:
+        with pytest.raises(RecordTooLarge):
+            records.sealed({"a": deep}, MIB)
+        assert tracemalloc.get_traced_memory()[1] < 8 * MIB
+    finally:
+        tracemalloc.stop()
 
 
 def test_reading_anything_as_a_record_never_kills_the_service(program):
@@ -332,7 +336,11 @@ def test_a_dock_of_a_bucket_counts_what_slow_readers_hold(bucket, monkeypatch):
     begun = [b"".join(next(reader) for _ in range(6)) for reader in readers]
     counted = Counted()
     time.sleep(0.3)
+    asked, real = [], kind.read
+    kind.read = lambda name, start=0, length=None: asked.append(length) or real(name, start, length)
     assert b"".join(Stored(kind, "file").pieces()) == data  # one more, while the others are away
+    kind.read = real
+    assert len(asked) < 25  # what they left goes for it, which gets large parts and not 40 of 1 MiB
     assert counted.held(carried) <= 4 * 4 * MIB + 20 * MIB
     for start, reader in zip(begun, readers):
         assert start + b"".join(reader) == data

@@ -8,6 +8,8 @@ from hypothesis import HealthCheck, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule, run_state_machine_as_test
 
+from dock.kinds import Folder
+
 TEXT, NOISE = b"a line that shrinks\n" * 60, random.Random(5).randbytes(900)
 
 
@@ -46,6 +48,8 @@ def test_a_key_is_free_again_once_the_files_under_it_are_gone(dock):
         for key in ("a/b", "a"):
             dock.client.delete("/v1/file", params={"key": key})
         assert listed(dock) == [] and dock.anyone.get("/v1/folders", params={"prefix": "a/"}).json() == []
+        if isinstance(dock.kind, Folder):  # a dock whose files come and go does not fill with folders
+            assert [path.name for path in dock.kind.root.iterdir() if not path.name.startswith(".")] == []
 
 
 NAMES = st.sampled_from(["a", "b", "a.zst", "a-b", "a.json", "A", "_", "a.zst.zst", "-", "0"])
