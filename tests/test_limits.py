@@ -202,6 +202,31 @@ def test_a_refused_body_that_never_ends_does_not_keep_the_dock(dock, link, monke
         assert status == 401 and json.loads(body)["code"] == "unauthorized"
 
 
+def test_the_body_of_a_request_already_answered_ends_or_is_cut(dock, link, monkeypatch):
+    """No route reads it: only the connection sees it come."""
+    ask = "GET", "/v1/health", "Transfer-Encoding: chunked"
+    monkeypatch.setattr("dock_app.connections.LEFTOVER", (4 * MIB, 3600))
+    with link(dock.url) as one:
+        one.ask(*ask).say(b"1\r\nx\r\n")
+        assert one.answer()[0] == 204
+        with pytest.raises(ConnectionError):
+            for _ in range(200):
+                one.say(b"100000\r\n", NOISE, b"\r\n")
+    dock.waits = {"headers_time": 1}
+    dock.restart()
+    monkeypatch.setattr("dock_app.connections.LEFTOVER", (1 << 40, 1))
+    with link(dock.url) as one:
+        assert one.ask(*ask).say(b"1\r\nx\r\n").answer()[0] == 204
+        began = time.monotonic()
+        with pytest.raises(ConnectionError):
+            while time.monotonic() - began < 20:
+                one.say(b"1\r\nx\r\n")
+                time.sleep(0.05)
+    with link(dock.url) as one:  # one that ends leaves the connection to the next request
+        assert one.ask(*ask, body=b"1\r\nx\r\n0\r\n\r\n").answer()[0] == 204
+        assert one.ask("GET", "/v1/health").answer()[0] == 204
+
+
 @pytest.mark.parametrize("said", [
     b"GET /v1/health HTTP/1.1\r\nHost: dock\r\nX: ",
     b"GET /v1/file?key=",

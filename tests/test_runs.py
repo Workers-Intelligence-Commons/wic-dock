@@ -149,6 +149,24 @@ def test_lines_the_store_may_have_kept_without_saying_so_are_added_once(dock, mo
     assert read(dock.anyone)[0] == b"one\ntwo\nthree\n"
 
 
+def test_lines_stay_in_order_when_the_clock_goes_back(dock, monkeypatch):
+    now = [2_000_000_000_000_000_000]
+    monkeypatch.setattr(runs.time, "time_ns", lambda: now[0])
+    given, cursor = b"", None
+    for number in range(1, 7):
+        now[0] -= 3600 * 10**9
+        assert add(dock.client, "w" if number % 2 else "v", (number + 1) // 2, b"%d\n" % number).status_code == 204
+        given += b"%d\n" % number
+        if cursor is not None:
+            assert read(dock.anyone, cursor=cursor)[0] == b"%d\n" % number
+        whole, cursor = read(dock.anyone)
+        assert whole == given
+        if number == 4:
+            dock.restart()
+    assert dock.client.post("/v1/runs/run-1/end").status_code == 204
+    assert read(dock.anyone)[0] == given
+
+
 def test_a_file_written_whole_is_replaced_whole_and_read_anew(dock):
     name = "/v1/runs/run-1/files/start.json"
     for data in (b"{}", b'{"command": "x"}\n' * 1000):

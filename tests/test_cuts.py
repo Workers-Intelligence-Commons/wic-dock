@@ -192,6 +192,16 @@ def test_what_is_answered_is_on_the_disk_names_included(tmp_path, monkeypatch):
                 assert ("sync", os.path.dirname(path)) in done[at:], f"{path} is a name a power cut would take"
         assert folder.read(key)[0] == data
     assert folder.read("a/b/c")[0] == b"y"
+    folder.write("g/h/i", b"x")
+    for key in ("a/b/c/d/e", "a/b/c", "g/h/i"):
+        before = {path for path in (tmp_path / "dock").rglob("*")}
+        done.clear()
+        folder.delete(key)
+        gone = {path for path in before if not path.exists()}
+        assert gone
+        for path in gone:
+            if path.parent.exists():
+                assert ("sync", str(path.parent)) in done, f"a power cut would bring {key} back"
 
 
 def test_a_full_disk_refuses_the_write_and_keeps_the_rest(program):
