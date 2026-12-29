@@ -82,6 +82,12 @@ def test_uploads_at_once_share_one_limit_of_parts_in_flight(tmp_path, monkeypatc
             sent.setdefault(Key, {})[PartNumber] = Body
             return {"ETag": f"{Key}-{PartNumber}"}
 
+        def get_paginator(self, name):
+            return self
+
+        def paginate(self, Bucket, Prefix):
+            return [{}]
+
         def complete_multipart_upload(self, Bucket, Key, UploadId, MultipartUpload):
             sent[Key]["done"] = [part["PartNumber"] for part in MultipartUpload["Parts"]]
             return {"ETag": f"{Key}-done"}
