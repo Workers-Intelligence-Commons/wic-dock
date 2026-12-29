@@ -4,7 +4,7 @@ all.
 
 A file is stored under its key, or compressed under its key and .zst when that
 is smaller (dock.blocks). A key that itself ends in .zst is always kept
-compressed, so the two never stand for one another. dock.api keeps one that
+compressed, so the two never stand for one another. An older dock kept one that
 does not shrink as it is: it is told from a compressed file by its end."""
 
 import contextlib

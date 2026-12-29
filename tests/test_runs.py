@@ -6,8 +6,7 @@ import threading
 import httpx
 import pytest
 
-from dock import LocalDock, api, runs
-from dock.kinds import Folder
+from dock import runs
 
 LOG = "/v1/runs/run-1/files/log.jsonl"
 
@@ -158,42 +157,3 @@ def test_a_file_written_whole_is_replaced_whole_and_read_anew(dock):
         assert content == data and read(dock.anyone, name, cursor=cursor)[0] == b""
     dock.client.put(name, content=b"other")
     assert read(dock.anyone, name, cursor=cursor)[0] == b"other"  # another file than the one the cursor was of
-
-
-@pytest.mark.parametrize("ended", [False, True])
-def test_a_run_dock_api_began_is_read_followed_and_gone_on_with(tmp_path, program, token, ended):
-    root = tmp_path / "dock"
-    first, second = LocalDock(root), LocalDock(root)
-    first.append_record("run-1", "log.jsonl", b"one\n")
-    first.end_records("run-1")
-    second.append_record("run-1", "log.jsonl", b"two\n")
-    first.append_record("run-1", "log.jsonl", b"thr")  # cut
-    first.write_record("run-1", "start.json", b"{}")
-    if ended:
-        first.end_records("run-1")
-    url = program.start().url
-    client = httpx.Client(base_url=url, headers={"Authorization": f"Bearer {token}"})
-    content, cursor = read(client)
-    assert content == b"one\ntwo\nthr"
-    assert client.get("/v1/runs/run-1/files").json() == ["log.jsonl", "start.json"]
-    assert read(client, "/v1/runs/run-1/files/start.json")[0] == b"{}"
-    assert add(client, "w", 1, b"four\n").status_code == 204
-    assert read(client, cursor=cursor)[0] == b"\nfour\n"
-    assert client.post("/v1/runs/run-1/end").status_code == 204
-    assert read(client)[0] == b"one\ntwo\nthr\nfour\n" == api.read_record(root.as_uri(), "run-1", "log.jsonl")
-    assert len(dict(Folder(root).walk("runs/run-1/log.jsonl"))) == 1
-
-
-def test_lines_two_writers_of_dock_api_sent_late_are_read_in_the_order_they_were_added(dock):
-    from dock import Dock
-
-    writers = [Dock(dock.kind, dock.folder.parent / "cache") for _ in range(2)]
-    for n in range(6):
-        writers[n % 2].append_record("run-1", "log.jsonl", b"%d\n" % n)
-    for writer in reversed(writers):
-        writer.flush_records()  # one part each, whose times cross
-    assert read(dock.anyone)[0] == b"0\n1\n2\n3\n4\n5\n"
-    add(dock.client, "w", 1, b"6\n")
-    dock.client.post("/v1/runs/run-1/end")
-    dock.restart()
-    assert read(dock.anyone)[0] == b"0\n1\n2\n3\n4\n5\n6\n"

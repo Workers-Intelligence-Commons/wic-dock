@@ -10,7 +10,6 @@ from compression import zstd
 
 import pytest
 
-from dock import api
 from dock.kinds import Bucket
 
 MIB = 1 << 20
@@ -214,7 +213,7 @@ def test_a_record_holds_the_check_of_its_other_fields(dock):
     record = {"id": "é", "parts": [1, 2.5, None], "check": "whatever its writer says"}
     stored = dock.client.put("/v1/record", params={"key": "r/record.json"}, json=record).json()
     fields = {name: value for name, value in record.items() if name != "check"}
-    written = json.dumps(fields, ensure_ascii=False, sort_keys=True, indent=1).encode()  # the bytes dock.api hashes
+    written = json.dumps(fields, ensure_ascii=False, sort_keys=True, indent=1).encode()
     assert stored == fields | {"check": sha(written)}
     assert dock.anyone.get("/v1/record", params={"key": "r/record.json"}).json() == stored
     for body in (b"not json", b'{"a": NaN}', b'{"a": 1e999}', b"[" * 100_000):
@@ -229,30 +228,3 @@ def test_a_result_says_what_made_it(dock):
             answer = dock.anyone.get("/v1/results/builds/abc", headers={"Accept-Encoding": encoding})
             content = answer.content if answer.content == TEXT else zstd.decompress(answer.content)
             assert content == TEXT and answer.headers.get("made-by") == made_by.get("made_by")
-
-
-def test_what_dock_api_wrote_is_read_through_the_service_and_the_reverse(program, token):
-    import httpx
-
-    held = (program.folder / "dock").as_uri()
-    api.put(held, "corpora/c/text", TEXT)
-    api.put(held, "corpora/c/noise", NOISE[:1000])
-    api.put(held, "corpora/c/tar.zst", NOISE[1000:2000])  # its own name ends as a compressed file's does
-    record = api.put_json(held, "corpora/c/corpus.json", {"id": "c"})
-    api.put_result(held, "builds", "abc", b"what it gave", made_by="the-commit")
-    content = api.put_content(held, b"content" * 999)
-    url = program.start().url
-    writer = httpx.Client(base_url=url, headers={"Authorization": f"Bearer {token}"})
-    for key, data in (("corpora/c/text", TEXT), ("corpora/c/noise", NOISE[:1000]),
-                      ("corpora/c/tar.zst", NOISE[1000:2000]), (content["key"], b"content" * 999)):
-        assert writer.get("/v1/file", params={"key": key}).content == data
-    assert writer.get("/v1/record", params={"key": "corpora/c/corpus.json"}).json() == record
-    result = writer.get("/v1/results/builds/abc")
-    assert (result.content, result.headers["made-by"]) == (b"what it gave", "the-commit")
-
-    assert writer.put("/v1/file", params={"key": "corpora/c/tar.zst"}, content=b"new").status_code == 200
-    assert writer.get("/v1/file", params={"key": "corpora/c/tar.zst"}).content == b"new"
-    writer.delete("/v1/file", params={"key": "corpora/c/tar.zst"})
-    assert writer.get("/v1/file", params={"key": "corpora/c/tar.zst"}).status_code == 404
-    writer.put("/v1/file", params={"key": "models/m/w"}, content=TEXT)
-    assert api.fetch(held, "models/m/w", sha(TEXT)) == TEXT

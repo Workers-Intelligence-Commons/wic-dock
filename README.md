@@ -57,8 +57,6 @@ dock put KEY FILE
 - `dock.kinds` holds the places files can be kept in, and the few file
   operations each supplies.
 - `dock_app` is the command.
-- `dock.api` is the dock without its service, inside the caller's process
-  (`docs/api.md`).
 
 ## Tests
 

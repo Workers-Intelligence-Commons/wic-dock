@@ -17,7 +17,7 @@ Only this service writes a store's runs, so it gives each entry a time later
 than all those before it and the bytes of a file only ever grow at its end: a
 place in them stays the same when parts are merged, and is what a cursor holds.
 
-Files written by dock.api are read too: its entries leave the writer to the
+Files of an older dock are read too: its entries leave the writer to the
 part's name, <time>-<writer>-<number>, several writers' parts interleave by
 time, and lines may still lie in one plain file, <name>.open, read after the
 parts."""
@@ -213,7 +213,7 @@ class Runs:
         file = self._files.get(folder)
         if file is None:
             file = self._load(folder)
-            if file is not None and not any(name.endswith(OPEN) for name in file.parts):  # else dock.api may add to it
+            if file is not None and not any(name.endswith(OPEN) for name in file.parts):  # else it may be added to
                 self._files.put(folder, file)
         return file
 

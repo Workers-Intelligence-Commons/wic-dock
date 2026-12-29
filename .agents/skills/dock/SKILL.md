@@ -14,9 +14,6 @@ code. The dock imports no code of WPT, of `wpt_utils` or of another part, its
 tests included. `README.md` says how to run it and how its code
 is cut.
 
-`dock.api` is the same dock inside the caller's process. WPT, the depot and
-the freight ask the service, and so does new code.
-
 ## An abstraction over places that hold files
 
 The dock is one interface over the different ways of holding files and
