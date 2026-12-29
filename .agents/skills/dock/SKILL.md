@@ -33,10 +33,16 @@ read its memory while callers misbehave.
 
 An answer that says something is stored comes after the bytes and the name are
 on the disk. The service can be killed at any change it makes to the disk, and
-the next one finishes or removes what was under way. When you add a step that
-writes, `tests/test_cuts.py` must kill the service there.
+the next one removes what was under way. When you add a step that writes,
+`tests/test_cuts.py` must kill the service there.
 
-Docks filled by earlier versions still open. `tests/old_docks` holds some, with
+Another program may have files and unfinished uploads in the same folder or
+bucket. Without a request that names it, the service never moves, writes again
+or removes a file or an upload unless it can prove that it wrote it.
+`tests/test_shared_store.py` compares everything before and after.
+
+Docks filled by earlier versions still open, and opening one changes none of its
+files. `tests/old_docks` holds some, with
 the program that made them: never make them again with newer code.
 
 ## An abstraction over places that hold files

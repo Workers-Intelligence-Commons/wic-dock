@@ -97,9 +97,9 @@ file under the prefix whose name is a key. Give it a prefix of its own to keep
 the two apart.
 
 A service that is killed gives up its unfinished uploads when it next starts on
-the same machine, with the same cache folder (`~/.cache/dock`, or the one in
-`XDG_CACHE_HOME`). It cannot tell its own from those of other programs
-otherwise, and leaves them. Set a rule on the bucket that aborts incomplete
+the same machine, where it wrote them down: in `~/.cache/dock`, or in the volume
+with Docker. It cannot tell its own from those of other programs otherwise, and
+leaves them. Set a rule on the bucket that aborts incomplete
 uploads after a few days: their parts take room that no list of files shows.
 
 One service runs on a store at a time, and a second one refuses to start. On a
