@@ -41,7 +41,8 @@ def serve(host, port):
     file_max, requests_max, stalled = number(FILE, FILE_MAX), number(REQUESTS, REQUESTS_MAX), number(STALL, STALLED)
     _allow_files(4 * requests_max)
     _give_memory_back()
-    signal.signal(signal.SIGTERM, _stop)
+    for asked in (signal.SIGTERM, signal.SIGINT):  # SIGINT is ignored in what a shell starts in the background
+        signal.signal(asked, _stop)
     store = None
     try:
         store = open_store()

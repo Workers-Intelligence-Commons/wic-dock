@@ -55,6 +55,19 @@ def test_it_stops_when_asked(program, stop):
     assert "Traceback" not in program.log.read_text()
 
 
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
+def test_it_stops_when_asked_before_it_serves(program, stop):
+    """Asked in the middle of its start, and with SIGINT ignored, as a shell has it for what it starts in the
+    background."""
+    asked = f"import signal; signal.signal(signal.SIGINT, signal.SIG_IGN); import dock.store as s, os; real = s.Store.open\n" \
+            f"def opened(self): real(self); os.kill(os.getpid(), {int(stop)})\n" \
+            f"s.Store.open = opened\nfrom dock_app import entry; entry()"
+    ended = subprocess.run([sys.executable, "-c", asked, *SERVE[-3:]], capture_output=True, text=True, timeout=20,
+                           cwd=program.folder, env=program.settings())
+    assert ended.returncode == 0 and "Traceback" not in ended.stderr, ended.stderr
+    program.start()  # and the store is free
+
+
 def test_it_answers_unavailable_once_its_folder_is_gone(program):
     url = program.start().url
     assert httpx.get(f"{url}/v1/health").status_code == 204
