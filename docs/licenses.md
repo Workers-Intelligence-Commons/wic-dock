@@ -56,3 +56,15 @@ AGPL-3.0-or-later.
 | uvicorn | 0.58.0 | BSD-3-Clause |
 | werkzeug | 3.1.9 | BSD-3-Clause |
 | xmltodict | 1.0.4 | MIT |
+
+## Images
+
+The container files name them by digest. None of them is part of this
+repository, and the last one is for its tests alone.
+
+| Image | License |
+| --- | --- |
+| ghcr.io/astral-sh/uv | MIT OR Apache-2.0 |
+| python | PSF-2.0 |
+| caddy | Apache-2.0 |
+| chrislusf/seaweedfs | Apache-2.0 |
