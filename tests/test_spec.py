@@ -127,13 +127,12 @@ def test_what_is_not_a_route_is_a_problem_too(dock):
     assert dock.client.head("/v1/files", params={"prefix": ""}).status_code == 400
 
 
-def test_the_version_is_said_in_one_place_and_the_rest_follows(dock):
-    """A caller compares the header with the info.version of its copy of the description."""
+def test_the_service_says_the_version_of_its_package(dock):
     import tomllib
     from importlib.metadata import version
 
     said = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-    assert SPEC["info"]["version"] == said == version("wic-dock")
+    assert said == version("wic-dock")
     answer = dock.anyone.get("/v1/health")
     assert (answer.status_code, answer.content, answer.headers["service-version"]) == (204, b"", said)
 

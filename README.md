@@ -195,8 +195,7 @@ a folder, for those stored since when one key goes on after another, such as `a`
 and `a/b`. Write nothing with it: a key could then have two files, and this
 version would give the older one.
 
-`Service-Version`, in the answer of `/v1/health`, says which version runs. The
-`dock` command refuses a service whose first two numbers are not its own.
+`Service-Version`, in the answer of `/v1/health`, says which version runs.
 
 ## How the code is cut
 

@@ -14,9 +14,9 @@ code. The dock imports no code of WPT, of `wpt_utils` or of another part, its
 tests included. `README.md` says how to run it and how its code
 is cut.
 
-The version is written in `pyproject.toml` and in `info.version` of the
-description, and a test holds the two together. Raise it with every change of
-the description that a caller can meet.
+`info.version` of the description is the version of its routes, apart from the
+service's in `pyproject.toml`. Raise its second number when you add to `/v1/`.
+Put a change that a caller of `/v1/` would not survive under `/v2/`.
 
 ## No caller can cost it much
 

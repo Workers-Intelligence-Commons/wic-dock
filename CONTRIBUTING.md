@@ -19,3 +19,6 @@ uv run pytest -n 4 -m "not long and not docker"
 
 CI runs them on every push and pull request, and with them the tests marked
 `long` and `docker`, which `README.md` says how to run.
+
+CI also compares `openapi.yaml` with the one of the last tag,
+and fails when `/v1/` lost something its callers may use.
