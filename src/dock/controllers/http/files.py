@@ -82,7 +82,7 @@ async def put_file(request: Request, body: Body = SENT_BODY):
     sha256 = request.path_params.get("sha256") or request.query_params.get("sha256")
     if sha256 is not None and not SHA256.fullmatch(sha256):
         raise Invalid("sha256 is 64 lowercase hexadecimal digits")
-    with dock.store.gather() as gathered:
+    with dock.store.gather_for(key) as gathered:
         await body.into(gathered, dock.file_max)
         kept = await run_sync(dock.store.keep, key, gathered, sha256)
     dock.runs.forget(key)

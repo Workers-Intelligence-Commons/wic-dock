@@ -3,8 +3,8 @@ them, read them as they were when found, and put each in place whole or not at
 all.
 
 A file is stored under its key, or compressed under its key and !.zst when
-that is smaller (dock.domain.blocks). No key can end so. A key that ends in .zst is
-always kept compressed.
+that is smaller (dock.domain.blocks), as the start of a large one tells. No
+key can end so. A key that ends in .zst is always kept compressed.
 
 Earlier versions ended the name of a compressed file in .zst alone, as the key
 of a file kept as it is can end too. Such a file says which of the two it is
@@ -51,6 +51,7 @@ LISTED = 256  # names taken at once from a list, whose files are looked at toget
 FRAMES_KEPT = 64  # original frames kept in memory for the ranges that follow (about 64 MB)
 TABLES_KEPT = 4_000_000  # frames whose places in their files are kept in memory (about 64 MB)
 CHECKED = 4096  # results known to match their sha256
+WEIGHED = 16  # frames of an upload kept in both forms, to see whether it compresses; only the smaller form goes on
 RECORD_MAX = 32 << 20  # bytes of a record as it is stored
 RESULT_HEAD = re.compile(rb"([0-9a-f]{64}) ([^\n]*)\n")
 PREFIX = re.compile(f"({PLAIN_NAME}/)*({PLAIN_NAME})?")  # how a key may start
@@ -92,7 +93,8 @@ class Kept:
 
 class Gathered:
     """Bytes on their way to the dock, in files of its own folder: as they
-    came (plain) and compressed (packed), or one of the two."""
+    came (plain), compressed (packed), or both. Of both, the larger goes once
+    WEIGHED frames came, so a large upload takes the room of one."""
 
     def __init__(self, folder, plain=True, packed=True):
         self.digest, self.bytes = hashlib.sha256(), 0
@@ -114,10 +116,21 @@ class Gathered:
             self._plain.write(data)
         if self._packed:
             self._packed.write(data)
+        if self._plain and self._packed and len(self._packed.sizes) >= WEIGHED:
+            stored, original = map(sum, zip(*self._packed.sizes, strict=True))
+            self._drop("plain" if stored < original else "packed")
+
+    def _drop(self, name):
+        file = self._files.pop(name)
+        Path(file.name).unlink()
+        file.close()
+        setattr(self, f"_{name}", None)
 
     def close(self) -> str:
-        """No more bytes: the sha256 of those that came."""
+        """No more bytes: the sha256 of those that came. packed: whether the
+        compressed form is the one to keep."""
         self.stored = self._packed.close()[1] if self._packed else None
+        self.packed = self.stored is not None and (self._plain is None or self.stored < self.bytes)
         for file in self._files.values():
             file.close()
         return self.digest.hexdigest()
@@ -388,18 +401,21 @@ class Store:
         finally:
             gathered.discard()
 
+    def gather_for(self, key):
+        """What gathers the file of key, for keep."""
+        return self.gather(plain=not key.endswith(OLD))
+
     def keep(self, key, gathered, sha256=None) -> dict:
-        """Put what was gathered in place under key: the reference that names
-        it. DigestMismatch when it is not what sha256 says, or what the key
+        """Put what gather_for(key) gathered in place under key: the reference
+        that names it. DigestMismatch when it is not what sha256 says, or what the key
         does when it names a content, and nothing changes."""
         found = gathered.close()
         for said in (sha256, CONTENT.fullmatch(key) and key.removeprefix(CONTENTS)):
             if said and found != said:
                 raise DigestMismatch(f"the {gathered.bytes} bytes received have the sha256 {found}, not {said}")
-        packed = key.endswith(OLD) or gathered.stored < gathered.bytes
-        name = key + PACKED if packed else key
+        name = key + PACKED if gathered.packed else key
         with self._lock_of(key):  # two writers must not each remove the other's name
-            self.place(name, gathered.path("packed" if packed else "plain"))
+            self.place(name, gathered.path("packed" if gathered.packed else "plain"))
             self._remove_other(key, name)
         return {"key": key, "sha256": found, "bytes": gathered.bytes}
 
@@ -441,7 +457,7 @@ class Store:
         if CONTENT.fullmatch(key):
             raise Invalid(f"{key} names a content by its sha256: a record is not one")
         record, data = records.sealed(record, self.record_max)
-        with self.gather() as gathered:
+        with self.gather_for(key) as gathered:
             gathered.write(data)
             self.keep(key, gathered)
         return record
@@ -467,7 +483,7 @@ class Store:
 
     def keep_result(self, key, gathered, made_by) -> dict:
         sha256 = gathered.close()
-        with self.gather() as whole, open(gathered.path("plain"), "rb") as data:
+        with self.gather_for(key) as whole, open(gathered.path("plain"), "rb") as data:
             whole.write(f"{sha256} {made_by or ''}\n".encode())
             shutil.copyfileobj(data, whole, PIECE)
             self.keep(key, whole)

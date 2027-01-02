@@ -6,6 +6,7 @@ import os
 import random
 import socket
 import threading
+import time
 from compression import zstd
 
 import pytest
@@ -227,3 +228,25 @@ def test_a_result_says_what_made_it(dock):
             answer = dock.anyone.get("/v1/results/builds/abc", headers={"Accept-Encoding": encoding})
             content = answer.content if answer.content == TEXT else zstd.decompress(answer.content)
             assert content == TEXT and answer.headers.get("made-by") == made_by.get("made_by")
+
+
+@pytest.mark.parametrize("repeated, name", [(1, "models/m/weights"), (40, "models/m/weights"), (1, "models/m/weights.zst")],
+                         ids=["noise", "what compresses", "noise always kept compressed"])
+def test_a_large_upload_takes_the_room_of_one_copy_on_the_service_s_disk(program, link, repeated, name):
+    """Read on the disk while the upload waits for its last byte: two copies of it would take twice its size."""
+    size = 80 << 20
+    data = os.urandom(size // repeated) * repeated
+    data += bytes(size - len(data))
+    program.start()
+    with link(program.url) as upload, program.client() as client:
+        upload.ask("PUT", f"/v1/file?key={name}", f"Content-Length: {size}", body=data[:-1])
+        gathering, before = program.folder / "dock" / ".local" / "incoming", None
+        limit = time.monotonic() + 30
+        while (room := sum(one.stat().st_size for one in gathering.iterdir())) != before or not room:
+            assert time.monotonic() < limit
+            before = room
+            time.sleep(0.5)
+        assert room < size + (1 << 20)
+        assert b"200" in upload.say(data[-1:]).read().split(b"\r\n")[0]
+        assert client.get("/v1/file", params={"key": name}).content == data
+    assert not list(gathering.iterdir())

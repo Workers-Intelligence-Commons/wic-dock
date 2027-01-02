@@ -114,9 +114,9 @@ nothing then stops a second one on another machine: never start it.
 
 ### Room on the disk
 
-An upload is gathered on the service's own disk before it takes its place. That
-disk needs room for twice the largest files sent at the same time, for a bucket
-too.
+An upload is gathered on the service's own disk before it takes its place, for a
+bucket too. That disk needs room for the largest files sent at the same time,
+with 16 MiB more for each, and for twice the largest results.
 
 ## On a server, for other machines
 
