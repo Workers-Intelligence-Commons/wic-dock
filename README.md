@@ -80,8 +80,13 @@ folder.
 | `DOCK_CALLERS` | who may write: a name then the SHA-256 of its token, the next one after a comma |
 | `DOCK_TOKENS` | the same in a file with one caller on each line, in place of `DOCK_CALLERS` |
 | `DOCK_MAX_RECORD_BYTES`, `DOCK_MAX_FILE_BYTES`, `DOCK_MAX_REQUESTS`, `DOCK_STALL_SECONDS` | the limits `openapi.yaml` marks with a * |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | the address of an OpenTelemetry collector that takes OTLP over HTTP, for example `http://127.0.0.1:4318`. The service sends it traces, metrics and logs, and nothing when it is unset. This setting and the other `OTEL_*` variables of the Python SDK come from the environment alone |
 
 The service reads its settings when it starts.
+
+What the service sends to a collector names no file, run, caller or address. The
+lines it writes on the terminal name callers and files, and end with the trace
+they belong to.
 
 With Docker, `.env.example` lists the few settings that belong to Compose: the
 port, the folder and its user, the domain.

@@ -24,9 +24,19 @@ import time
 from ..domain.errors import DockError
 
 
-def log_lines():
-    """Write what the program logs on standard error, a line each, with its UTC time and its level."""
-    lines = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
+class Lines(logging.Formatter):
+    def __init__(self, ending, *args):
+        super().__init__(*args)
+        self.ending = ending
+
+    def formatMessage(self, record):
+        return super().formatMessage(record) + self.ending()
+
+
+def log_lines(ending=str):
+    """Write what the program logs on standard error, a line each, with its UTC time and its level.
+    ending: gives what to end each line with."""
+    lines = Lines(ending, "%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
     lines.converter = time.gmtime
     handler = logging.StreamHandler()
     handler.setFormatter(lines)

@@ -25,6 +25,7 @@ AGPL-3.0-or-later.
 | cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause |
 | execnet | 2.1.2 | MIT |
 | fastapi | 0.170.10 | MIT |
+| googleapis-common-protos | 1.76.0 | Apache-2.0 |
 | granian | 3.0.0 | BSD-3-Clause |
 | h11 | 0.16.0 | MIT |
 | httpcore | 1.0.9 | BSD-3-Clause |
@@ -38,8 +39,16 @@ AGPL-3.0-or-later.
 | markupsafe | 3.0.4 | BSD-3-Clause |
 | moto | 5.2.4 | Apache-2.0 |
 | opentelemetry-api | 1.46.2 | Apache-2.0 |
+| opentelemetry-exporter-http-transport | 0.67b2 | Apache-2.0 |
+| opentelemetry-exporter-otlp-common | 0.67b2 | Apache-2.0 |
+| opentelemetry-exporter-otlp-proto-common | 1.46.2 | Apache-2.0 |
+| opentelemetry-exporter-otlp-proto-http | 1.46.2 | Apache-2.0 |
+| opentelemetry-proto | 1.46.2 | Apache-2.0 |
+| opentelemetry-sdk | 1.46.2 | Apache-2.0 |
+| opentelemetry-semantic-conventions | 0.67b2 | Apache-2.0 |
 | packaging | 26.3 | Apache-2.0 OR BSD-2-Clause |
 | pluggy | 1.6.0 | MIT |
+| protobuf | 7.37.1 | BSD-3-Clause |
 | py-partiql-parser | 0.6.3 | MIT |
 | pycparser | 3.11 | BSD-3-Clause |
 | pydantic | 2.14.4 | MIT |

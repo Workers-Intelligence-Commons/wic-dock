@@ -5,7 +5,6 @@ import asyncio
 import collections
 import contextlib
 import fcntl
-import logging
 import os
 import socket
 import struct
@@ -13,11 +12,11 @@ import time
 
 from anyio.to_thread import run_sync
 
+from ... import telemetry
+
 ACKNOWLEDGED = 120  # where Linux's tcp_info says how many bytes the other side has taken
 EVERY = 1  # seconds between two looks at the connections, at most
 SIOCOUTQ = 0x5411  # asks Linux how many bytes sent the other side has not taken yet
-
-log = logging.getLogger("dock")
 
 
 class Stalled:
@@ -70,6 +69,7 @@ class Stalled:
                             break
                         if not answering:
                             self._cut_caller(caller)
+                            telemetry.cut("stopped sending")
                             return {"type": "http.disconnect"}
                     message = await asked
                 finally:
@@ -103,17 +103,20 @@ class Stalled:
             if not waiting:
                 if count > self.most and who not in asking:
                     _cut(link)
+                    telemetry.cut("asked nothing")
                 continue
             taken = _taken(link, waiting)
             before = self._seen.get(who)
             seen[who] = before if before and before[0] == taken else (taken, now)
             if now - seen[who][1] >= self.seconds:
                 _cut(link)
+                telemetry.cut("stopped reading")
         self._seen = seen
 
     def cut_all(self):
         for _, link in _connections(self._ports):
             _cut(link)
+            telemetry.cut("outlasted the stop")
 
     def _cut_caller(self, caller):
         for who, link in _connections(self._ports):

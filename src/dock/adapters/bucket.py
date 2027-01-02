@@ -9,6 +9,7 @@ import os
 import time
 from pathlib import Path
 
+from .. import telemetry
 from ..files import sync_file
 from ..ports.kind import Absent
 from ..transfers import uploads
@@ -128,6 +129,7 @@ class Bucket:
         except (BotoCoreError, ClientError, OSError) as error:
             if not isinstance(error, ClientError) or _code(error) != "NoSuchUpload":
                 log.warning("the parts of %s stay in the bucket for now: %s", upload["Key"], error)
+                telemetry.event("parts of an upload left in the bucket", level=logging.WARNING, error=error)
                 self._left.append(upload)
                 return
         self._forget(upload)
@@ -149,6 +151,7 @@ class Bucket:
                 note.unlink()  # cut while it was written: before any part was sent
                 continue
             log.info("removing the parts of %s, whose upload was cut", upload["Key"])
+            telemetry.event("parts of a cut upload removed")
             self._give_up(upload)
 
     def _get(self, key, span):

@@ -11,6 +11,7 @@ import socket
 import threading
 import time
 
+from .. import telemetry
 from ..domain.errors import DockError
 from ..runtime import known_callers, limits, open_store
 from .cli import log_lines
@@ -23,20 +24,29 @@ DIES_WITH = 1  # Linux's PR_SET_PDEATHSIG
 
 def app():
     """What it answers with."""
-    log_lines()
+    log_lines(telemetry.trace_shown)
     _end_with_parent()
     host, port = os.environ[LISTENS].split(" ")
     file_max, requests_max, stalled = limits()
     _allow_files(4 * requests_max)
     _give_memory_back()
+    sending = telemetry.start()
     try:
         store = open_store(_stop)
     except (DockError, OSError) as error:
         logging.error("dock serve: %s: %s", type(error).__name__, error)
+        telemetry.event("dock did not start", level=logging.ERROR, error=error)
+        sending.close()
         os._exit(1)
+
+    def stopped():
+        try:
+            store.close()
+        finally:
+            sending.close()
     return create_app(Dock(store, known_callers(), file_max), requests_max, stalled,
                       started=lambda: threading.Thread(target=_say, args=(host, int(port)), daemon=True).start(),
-                      stopped=store.close, enough=ENOUGH)
+                      stopped=stopped, enough=ENOUGH)
 
 
 def _say(host, port):

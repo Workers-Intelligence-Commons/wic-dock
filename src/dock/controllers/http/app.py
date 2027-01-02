@@ -8,12 +8,14 @@ import anyio
 from fastapi import FastAPI, Request
 from starlette.exceptions import HTTPException
 
+from ... import telemetry
 from ...domain.errors import Busy, Invalid, MissingFile
 from ...services.runs import Runs
 from . import files, health, records, results, runs
 from .answers import problem, refused
 from .requests import Body
 from .stalled import Stalled
+from .tracing import Traced
 
 
 class Dock:
@@ -37,6 +39,7 @@ class AtOnce:
             await self.app(scope, receive, send)
             return
         if self.under_way >= self.most and scope["path"] != "/v1/health":
+            telemetry.busy()
             busy = Busy(f"{self.most} requests are under way: ask again later")
             await problem(busy, Request(scope), {"Retry-After": "5"})(scope, receive, send)
             return
@@ -74,10 +77,11 @@ def create_app(dock: Dock, requests_max, stalled, started=None, stopped=None, en
 
     app = FastAPI(title="wic-dock", version=version("wic-dock"), lifespan=lifespan, openapi_url=None, docs_url=None,
                   redoc_url=None, redirect_slashes=False, exception_handlers={HTTPException: _no_route},
-                  telemetry={"auto_configure": False})
+                  telemetry={"tracing": False, "logs": False, "metrics": True, "auto_configure": False})
     app.state.dock = dock
     for part in (health, files, records, results, runs):
         app.include_router(part.router)
     app.add_middleware(AtOnce, most=requests_max)
     app.add_middleware(watch.middleware)
+    app.add_middleware(Traced)
     return app

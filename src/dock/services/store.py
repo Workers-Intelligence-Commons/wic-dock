@@ -25,6 +25,7 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 
+from .. import telemetry
 from ..domain import blocks, records
 from ..domain.errors import (
     CorruptFile,
@@ -340,6 +341,7 @@ class Store:
         if self._said.get(message) is None:
             self._said.put(message, True)
             log.warning(message)
+            telemetry.event("file not readable as the dock's", level=logging.WARNING)
         raise MissingFile(message)
 
     def part(self, stored, start, end):

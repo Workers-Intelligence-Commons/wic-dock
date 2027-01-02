@@ -10,6 +10,7 @@ from urllib.parse import unquote, urlparse
 from .adapters.bucket import Bucket
 from .adapters.claim import Claim
 from .adapters.folder import Folder
+from .adapters.observed import Observed
 from .domain.errors import DockSettingError
 from .services.ahead import REQUESTS
 from .services.callers import listed_tokens, read_tokens
@@ -131,14 +132,14 @@ def open_store(stop, environ=None, env_file=".env") -> Store:
     parsed = urlparse(url)
     if parsed.scheme == "file":
         root = local_folder(url)
-        store = Store(Folder(root), root / ".local" / "incoming", record_max=record_max)
+        store = Store(Observed(Folder(root)), root / ".local" / "incoming", record_max=record_max)
     elif parsed.scheme == "s3" and parsed.netloc:
         prefix = parsed.path.strip("/")
         settings = s3_settings(environ, env_file)
         own = default_cache() / parsed.netloc / (prefix or "_")
         kind = Bucket(s3_client(settings), parsed.netloc, prefix, asking=s3_client(settings, once=True),
                       notes=own / "uploads")
-        store = Store(kind, own / "incoming", Claim(kind, own, stop), record_max)
+        store = Store(Observed(kind), own / "incoming", Claim(kind, own, stop), record_max)
     else:
         raise DockSettingError(f"{STORE} is file:///path or s3://bucket/prefix, not {url!r}")
     from botocore.exceptions import BotoCoreError, ClientError

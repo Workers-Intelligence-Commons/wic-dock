@@ -9,9 +9,11 @@ import anyio
 from anyio.to_thread import run_sync
 from starlette.responses import Response, StreamingResponse
 
+from ... import telemetry
 from ...domain.errors import DockError, DockSettingError, RangeNotSatisfiable, Unauthorized, Unavailable
 from ...transfers import PIECE
 from .requests import asked_for, takes_zstd
+from .tracing import described
 
 SENT = 32 << 10  # bytes of an answer handed at once to the server, which holds a few until they are read
 HELD = 256 << 10  # bytes of a JSON answer kept in memory while it is sent; a longer one waits on the disk
@@ -86,13 +88,18 @@ def problem(error, request, headers=None) -> Response:
     itself goes to the log, never to the caller."""
     from botocore.exceptions import BotoCoreError, ClientError
 
+    event = ("storage failed a request", error) if isinstance(error, Unavailable) else None
     if isinstance(error, DockSettingError) or not isinstance(error, DockError):
         if isinstance(error, (OSError, BotoCoreError, ClientError, DockSettingError)):
             log.error("%s %s: %s: %s", request.method, asked_for(request), type(error).__name__, error)
+            event = "storage failed a request", error
             error = Unavailable("the dock's files cannot be reached or written now")
         else:
             log.error("%s %s", request.method, asked_for(request), exc_info=error)
+            event = "request failed", error
             error = DockError("the dock failed: its log says why")
+    if event is not None:
+        telemetry.event(event[0], described(request.scope), logging.ERROR, event[1])
     headers = dict(headers or {})
     if isinstance(error, Unauthorized):
         headers["WWW-Authenticate"] = "Bearer"

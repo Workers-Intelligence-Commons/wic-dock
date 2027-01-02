@@ -22,6 +22,7 @@ nothing more than its bytes held.
 import collections
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 # requests in flight at once for the reads of one process: R2 gives each connection a few MiB/s, so a reader's
 # link fills only with many connections at once
@@ -89,7 +90,7 @@ class Ahead:
         if self._executor is None:
             self._executor = ThreadPoolExecutor(self.requests, thread_name_prefix="read-ahead")
         start, end = self._span(table, block)
-        return self._executor.submit(read, start, end - start)
+        return self._executor.submit(copy_context().run, read, start, end - start)
 
     def _ahead(self, key, table, block, read):
         """Request the blocks from block on, while the bytes held allow."""

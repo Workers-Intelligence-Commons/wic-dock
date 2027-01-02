@@ -15,6 +15,7 @@ import threading
 import time
 from pathlib import Path
 
+from .. import telemetry
 from ..domain.errors import DockSettingError
 
 NAME = ".dock-service"  # says no key
@@ -65,6 +66,7 @@ class Claim:
         except ClientError as error:
             log.warning("the bucket does not let this service say that it uses it (%s): make sure that no other one "
                         "does", error)
+            telemetry.event("bucket takes no claim", level=logging.WARNING, error=error)
             self.renewed = None
             return
         self.note.write_text(self.me, encoding="ascii")
@@ -92,10 +94,12 @@ class Claim:
             except _Taken:
                 self.renewed = _now() - self.until
                 log.critical("another dock service has this store: this one stops")
+                telemetry.event("another dock has the store", level=logging.ERROR)
                 self.lost()
                 return
             except Exception as error:
                 log.warning("the bucket was not told that this service still uses it: %s", error)
+                telemetry.event("claim on the bucket not renewed", level=logging.WARNING, error=error)
 
     def _look(self) -> tuple[str, str] | None:
         """(the name of the service that wrote the file, its version)."""

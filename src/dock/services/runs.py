@@ -33,6 +33,7 @@ import re
 import threading
 import time
 
+from .. import telemetry
 from ..domain import blocks
 from ..domain.errors import CorruptFile, Invalid, MissingFile, MixedRecord, OutOfSequence
 from ..domain.names import NAME
@@ -347,8 +348,9 @@ class Runs:
             if len(file.recent) >= MERGE:
                 try:
                     self._merge(folder, file, recent=True)
-                except Exception:  # the lines are on the dock: a later request or the run's end merges them
+                except Exception as error:  # the lines are on the dock: a later request or the run's end merges them
                     log.exception("the parts of %s were not merged", folder[:-1])
+                    telemetry.event("lines of a run not merged", level=logging.ERROR, error=error)
 
     def end(self, run):
         """Merge the parts of each of the run's files into one."""
