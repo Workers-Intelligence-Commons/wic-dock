@@ -12,10 +12,9 @@ from urllib.parse import urlparse
 
 import httpx
 
-from dock.errors import CorruptFile, DockError, DockSettingError
-from dock.files import sha256_file
-from dock.settings import setting
-
+from ..domain.errors import CorruptFile, DockError, DockSettingError
+from ..files import sha256_file
+from ..settings import setting
 from .serving import is_this_machine
 
 ADDRESS, TOKEN, IN_CLEAR = "DOCK", "DOCK_TOKEN", "DOCK_TOKEN_IN_CLEAR"

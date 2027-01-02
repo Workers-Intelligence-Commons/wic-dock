@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 
-from .errors import DockSettingError
+from ..domain.errors import DockSettingError
 
 NAME = ".dock-service"  # says no key
 EVERY, UNTIL = 20.0, 60.0
@@ -34,7 +34,7 @@ def _now() -> float:
 
 class Claim:
     def __init__(self, bucket, folder, lost, every=EVERY, until=UNTIL):
-        """bucket: a dock.kinds.Bucket. folder: one of this machine's own,
+        """bucket: a dock.adapters.bucket.Bucket. folder: one of this machine's own,
         locked by this service, where it notes its name, so the one that
         starts after it does not wait. lost: called once when another service
         has the store."""

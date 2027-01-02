@@ -6,13 +6,12 @@ import json
 import random
 import resource
 import shutil
-import signal
 import threading
 
 import httpx
 import pytest
 
-from dock.kinds import Folder
+from dock.adapters.folder import Folder
 
 TEXT, NOISE = b"a line that shrinks\n" * 3000, random.Random(3).randbytes(70_000)
 
@@ -31,7 +30,6 @@ def killed(real):
     return change
 for name in ("replace", "rename", "unlink", "mkdir", "rmdir", "fsync", "ftruncate", "truncate"):
     setattr(os, name, killed(getattr(os, name)))
-from dock_app import entry; entry()
 """
 
 
@@ -54,7 +52,7 @@ def kill_at(program, n) -> bool:
     (program.folder / "dock").mkdir()
     armed = program.folder / "armed"
     armed.unlink(missing_ok=True)
-    program.start(code=KILLED.format(n=n, armed=str(armed)))
+    program.start(first=KILLED.format(n=n, armed=str(armed)))
     armed.touch()
     held, cut = {}, None
     with program.client() as client:
@@ -80,7 +78,7 @@ def kill_at(program, n) -> bool:
                     program.process.poll()
     died = program.process.poll() is not None or cut is not None
     if died:
-        assert program.process.wait(10) == -signal.SIGKILL
+        assert program.process.wait(10) == 1
     else:
         program.kill()
     armed.unlink()
@@ -141,7 +139,7 @@ def test_a_kill_while_it_starts_on_a_store_leaves_nothing_to_the_next_start(prog
             with zipfile.ZipFile(HERE / "before-split-folder.zip") as packed:
                 packed.extractall(dock)
         try:
-            program.start(code=KILLED.format(n=n, armed=str(armed)))
+            program.start(first=KILLED.format(n=n, armed=str(armed)))
         except AssertionError:
             ended = False
         else:

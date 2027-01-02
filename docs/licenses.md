@@ -11,6 +11,8 @@ AGPL-3.0-or-later.
 
 | Package | Version | License |
 | --- | --- | --- |
+| annotated-doc | 0.0.7 | MIT |
+| annotated-types | 0.9.0 | MIT |
 | anyio | 4.16.0 | MIT |
 | attrs | 26.1.0 | MIT |
 | boto3 | 1.43.113 | Apache-2.0 |
@@ -22,9 +24,10 @@ AGPL-3.0-or-later.
 | colorama | 0.4.6 | BSD-3-Clause |
 | cryptography | 50.0.2 | Apache-2.0 OR BSD-3-Clause |
 | execnet | 2.1.2 | MIT |
+| fastapi | 0.170.10 | MIT |
+| granian | 3.0.0 | BSD-3-Clause |
 | h11 | 0.16.0 | MIT |
 | httpcore | 1.0.9 | BSD-3-Clause |
-| httptools | 0.9.0 | MIT |
 | httpx | 0.29.0 | BSD-3-Clause |
 | hypothesis | 6.179.0 | MPL-2.0 |
 | idna | 3.20 | BSD-3-Clause |
@@ -34,10 +37,13 @@ AGPL-3.0-or-later.
 | jsonschema-specifications | 2025.9.1 | MIT |
 | markupsafe | 3.0.4 | BSD-3-Clause |
 | moto | 5.2.4 | Apache-2.0 |
+| opentelemetry-api | 1.46.2 | Apache-2.0 |
 | packaging | 26.3 | Apache-2.0 OR BSD-2-Clause |
 | pluggy | 1.6.0 | MIT |
 | py-partiql-parser | 0.6.3 | MIT |
 | pycparser | 3.11 | BSD-3-Clause |
+| pydantic | 2.14.4 | MIT |
+| pydantic-core | 2.50.5 | MIT |
 | pygments | 2.21.0 | BSD-2-Clause |
 | pytest | 9.1.1 | MIT |
 | pytest-xdist | 3.9.0 | MIT |
@@ -52,8 +58,8 @@ AGPL-3.0-or-later.
 | sortedcontainers | 2.4.0 | Apache-2.0 |
 | starlette | 1.11.2 | BSD-3-Clause |
 | typing-extensions | 4.16.0 | PSF-2.0 |
+| typing-inspection | 0.4.5 | MIT |
 | urllib3 | 2.8.0 | MIT |
-| uvicorn | 0.58.0 | BSD-3-Clause |
 | werkzeug | 3.1.9 | BSD-3-Clause |
 | xmltodict | 1.0.4 | MIT |
 

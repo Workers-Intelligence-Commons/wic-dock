@@ -13,9 +13,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from dock import records
-from dock.errors import RecordTooLarge
-from dock.kinds import Bucket
+from dock.domain import records
+from dock.domain.errors import RecordTooLarge
+from dock.adapters.bucket import Bucket
 
 MIB = 1 << 20
 NOISE = random.Random(8).randbytes(MIB)
@@ -118,7 +118,7 @@ def test_past_the_requests_it_takes_the_dock_says_it_is_busy_and_health_still_an
     dock.restart()
     dock.put("file", b"x" * 1000)
     links = [link(dock.url).ask("PUT", f"/v1/file?key=slow{n}", "Content-Length: 5", body=b"ab") for n in range(3)]
-    until(lambda: dock.server.config.app.__closure__ and dock.anyone.get("/v1/file?key=file").status_code == 503)
+    until(lambda: dock.anyone.get("/v1/file?key=file").status_code == 503)
     answer = dock.anyone.get("/v1/file", params={"key": "file"})
     assert (answer.status_code, answer.json()["code"]) == (503, "busy") and int(answer.headers["retry-after"]) > 0
     assert dock.client.put("/v1/file?key=other", content=NOISE).json()["code"] == "busy"
@@ -130,25 +130,21 @@ def test_past_the_requests_it_takes_the_dock_says_it_is_busy_and_health_still_an
     assert dock.get("file").status_code == 200 and dock.get("slow0").content == b"abcde"
 
 
-def test_connections_past_twice_the_requests_are_cut_and_the_others_serve(dock, link):
-    dock.limits = {"requests_max": 4}
-    dock.restart()
-    dock.anyone.get("/v1/health")  # one connection, kept
-    links = [link(dock.url) for _ in range(40)]
-    cut = 0
-    for one in links:
-        one.socket.settimeout(0.2)
-        try:
-            cut += one.read() == b""
-        except ConnectionError:
-            cut += 1
-        except TimeoutError:
-            pass
-    assert 32 <= cut <= 36
-    for one in links:
-        one.socket.close()
-    until(lambda: len(dock.server.server_state.connections) <= 1)
-    assert dock.anyone.get("/v1/health").status_code == 204
+def test_connections_past_twice_the_requests_are_cut_and_the_others_serve(program, link):
+    program.start(DOCK_MAX_REQUESTS="4")
+
+    def held():
+        return len(os.listdir(f"/proc/{program.worker}/fd"))
+    before = held()
+    with program.client() as client:
+        assert client.get("/v1/health").status_code == 204  # one connection, kept
+        [kept] = client._transport._pool.connections
+        links = [link(program.url) for _ in range(200)]
+        until(lambda: held() - before <= 8, 5)
+        assert client.get("/v1/health").status_code == 204
+        assert client._transport._pool.connections == [kept]
+        for one in links:
+            one.socket.close()
 
 
 # Callers that stop, and slow ones
@@ -172,7 +168,7 @@ def test_a_caller_that_stops_is_cut_and_one_that_is_only_slow_is_not(dock, link)
             time.sleep(0.1)
     assert time.monotonic() - began > 4
     assert sending.answer()[0] == 200 and dock.get("sent").content == b"twelve bytes"
-    while len(found) < len(data):
+    while len(found) < found.index(b"\r\n\r\n") + 4 + len(data):
         found += slow.read(1 << 20)
     assert found.endswith(data)
     for one in (half, silent, unfinished):
@@ -183,8 +179,8 @@ def test_a_caller_that_stops_is_cut_and_one_that_is_only_slow_is_not(dock, link)
 
 
 def test_a_refused_body_that_never_ends_does_not_keep_the_dock(dock, link, monkeypatch):
-    monkeypatch.setattr("dock.service.DROPPED", 4 * MIB)
-    monkeypatch.setattr("dock.service.DROPPING", 1.0)
+    monkeypatch.setattr("dock.controllers.http.requests.DROPPED", 4 * MIB)
+    monkeypatch.setattr("dock.controllers.http.requests.DROPPING", 1.0)
     with link(dock.url) as one:  # as fast as it can
         one.ask("PUT", "/v1/file?key=a", "Transfer-Encoding: chunked", token=None)
         with pytest.raises(ConnectionError):
@@ -202,10 +198,9 @@ def test_a_refused_body_that_never_ends_does_not_keep_the_dock(dock, link, monke
         assert status == 401 and json.loads(body)["code"] == "unauthorized"
 
 
-def test_the_body_of_a_request_already_answered_ends_or_is_cut(dock, link, monkeypatch):
+def test_the_body_of_a_request_already_answered_ends_or_is_cut(dock, link):
     """No route reads it: only the connection sees it come."""
     ask = "GET", "/v1/health", "Transfer-Encoding: chunked"
-    monkeypatch.setattr("dock_app.connections.LEFTOVER", (4 * MIB, 3600))
     with link(dock.url) as one:
         one.ask(*ask).say(b"1\r\nx\r\n")
         assert one.answer()[0] == 204
@@ -214,7 +209,6 @@ def test_the_body_of_a_request_already_answered_ends_or_is_cut(dock, link, monke
                 one.say(b"100000\r\n", NOISE, b"\r\n")
     dock.waits = {"headers_time": 1}
     dock.restart()
-    monkeypatch.setattr("dock_app.connections.LEFTOVER", (1 << 40, 1))
     with link(dock.url) as one:
         assert one.ask(*ask).say(b"1\r\nx\r\n").answer()[0] == 204
         began = time.monotonic()
@@ -247,16 +241,16 @@ def test_headers_without_end_are_refused_and_take_no_memory(program, link, said)
         answered = one.rest()
     assert program.memory(most=True) - before < 20 * MIB
     if answered:
-        assert answered.startswith(b"HTTP/1.1 431 ") and b'"headers_too_large"' in answered
+        assert answered.startswith((b"HTTP/1.1 431 ", b"HTTP/1.1 401 "))  # no token came with a body that did end
     assert httpx.get(f"{program.url}/v1/health").status_code == 204
 
 
-def test_many_headers_are_refused_with_their_code(dock, link):
-    with link(dock.url) as one:
-        status, headers, body = one.ask("GET", "/v1/health", *(f"H{n}: {'x' * 100}" for n in range(700))).answer()
-    assert status == 431 and json.loads(body)["code"] == "headers_too_large" and headers["connection"] == "close"
-    with link(dock.url) as one:
-        assert one.ask("GET", "/v1/health", *(f"H{n}: {'x' * 100}" for n in range(400))).answer()[0] == 204
+def test_headers_past_their_limits_are_refused_and_the_most_allowed_are_taken(dock, link):
+    for headers, status in (([f"H{n}: {'x' * 600}" for n in range(90)], 204), ([f"H{n}: {'x' * 1500}" for n in range(90)], 431),
+                            ([f"H{n}: x" for n in range(97)], 204), ([f"H{n}: x" for n in range(150)], 431)):
+        with link(dock.url) as one:
+            found, said, _ = one.ask("GET", "/v1/health", *headers, token=None).answer()
+            assert found == status and (found == 204 or said["connection"] == "close")
 
 
 # Memory
@@ -337,7 +331,7 @@ def test_short_answers_do_not_wait_for_one_another(dock):
 def test_a_dock_of_a_bucket_counts_what_slow_readers_hold(bucket, monkeypatch):
     """Readers that take a few parts then stop leave them; others get theirs all the same; once back, they go on."""
     from dock import transfers
-    from dock.stored import Stored
+    from dock.services.stored import Stored
     from dock.transfers import Transfers
 
     class Counted:
@@ -381,7 +375,7 @@ def test_no_open_file_is_left_behind(program, link):
         client.put("/v1/results/s/f", content=noise(5))
 
         def held():
-            return len(os.listdir(f"/proc/{program.process.pid}/fd"))
+            return len(os.listdir(f"/proc/{program.worker}/fd"))
         before = held()
         for n in range(60):
             with link(program.url, small=True) as one:

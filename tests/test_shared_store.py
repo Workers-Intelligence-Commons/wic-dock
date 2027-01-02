@@ -8,10 +8,12 @@ from compression import zstd
 
 import pytest
 
-from dock import blocks, claim
-from dock.claim import Claim
-from dock.kinds import Bucket, Folder
-from dock.store import Store
+from dock.domain import blocks
+from dock.adapters import claim
+from dock.adapters.claim import Claim
+from dock.adapters.bucket import Bucket
+from dock.adapters.folder import Folder
+from dock.services.store import Store
 from tests.conftest import Served
 from tests.test_old_docks import lay
 
@@ -254,7 +256,7 @@ def test_a_second_service_is_refused_before_it_touches_what_the_first_is_writing
 def test_a_service_that_cannot_make_sure_it_is_alone_writes_nothing(bucket, tmp_path, monkeypatch):
     late = [0.0]
     now = claim._now
-    monkeypatch.setattr("dock.claim._now", lambda: now() + late[0])
+    monkeypatch.setattr("dock.adapters.claim._now", lambda: now() + late[0])
     served = Served(Bucket(bucket, "wic-test", "p"), tmp_path / "incoming")
     served.claim = lambda: Claim(served.kind, tmp_path, None)
     served.restart()
@@ -273,7 +275,7 @@ def test_a_service_that_stops_frees_the_bucket_for_one_on_another_machine(bucket
     def waited(_):
         raise AssertionError("it waited for a service that had stopped")
 
-    monkeypatch.setattr("dock.claim.time.sleep", waited)
+    monkeypatch.setattr("dock.adapters.claim.time.sleep", waited)
     kind = Bucket(bucket, "wic-test", "p")
     for machine in ("one", "two"):
         store = Store(kind, tmp_path / machine / "incoming", Claim(kind, tmp_path / machine, None))
@@ -309,7 +311,7 @@ def test_an_upload_the_store_no_longer_knows_is_stored_only_if_its_file_is_there
 
 
 def test_no_address_set_for_other_programs_is_read(tmp_path, monkeypatch):
-    from dock.opening import s3_client
+    from dock.runtime import s3_client
 
     (tmp_path / "config").write_text("[default]\nendpoint_url = http://127.0.0.1:9\n")
     keys = {"access_key_id": "k", "secret_access_key": "s"}

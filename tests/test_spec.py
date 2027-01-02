@@ -18,7 +18,7 @@ FILE, NONE, RUN = {"key": "models/m/file"}, {"key": "models/none"}, "/v1/runs/ru
 LINES = {"writer": "w1", "sequence": 1}
 STATUS = {"invalid": 400, "unauthorized": 401, "not_found": 404, "mixed_record": 409, "out_of_sequence": 409,
           "record_too_large": 413, "file_too_large": 413, "range_not_satisfiable": 416, "digest_mismatch": 422,
-          "headers_too_large": 431, "corrupt": 500, "internal": 500, "busy": 503, "unavailable": 503}
+          "corrupt": 500, "internal": 500, "busy": 503, "unavailable": 503}
 
 # (operation, path, what the request holds, the status its answer must have), in the order they are asked
 ASKED = [
@@ -138,18 +138,20 @@ def test_the_service_says_the_version_of_its_package(dock):
 
 
 def test_the_limits_are_those_the_description_gives():
-    from dock import service, store
-    from dock_app import connections
+    from dock.services import store
+    from dock.controllers import serving
+    from dock import runtime
+    from dock.controllers.http import requests
 
-    for said, held in (("32 MiB", store.RECORD_MAX == 32 << 20), ("1 TiB", service.FILE_MAX == 1 << 40),
-                       ("64 KiB, and 60 seconds", (connections.HEADERS_MAX, connections.HEADERS_TIME) == (64 << 10, 60)),
-                       ("| 512 *", service.REQUESTS_MAX == 512), ("300 seconds *", connections.STALLED == 300),
-                       ("60 seconds and 1 GiB", (service.DROPPING, service.DROPPED) == (60, 1 << 30))):
+    for said, held in (("32 MiB", store.RECORD_MAX == 32 << 20), ("1 TiB", runtime.FILE_MAX == 1 << 40),
+                       ("64 KiB, in 100 headers at most, and 60 seconds", (serving.HEADERS_MAX, serving.HEADERS_TIME) == (64 << 10, 60)),
+                       ("| 512 *", runtime.REQUESTS_MAX == 512), ("300 seconds *", runtime.STALLED == 300),
+                       ("60 seconds and 1 GiB", (requests.DROPPING, requests.DROPPED) == (60, 1 << 30))):
         assert said in SPEC["info"]["description"] and held, said
 
 
 def test_every_error_of_the_code_is_in_the_description_with_its_status():
-    from dock import errors
+    from dock.domain import errors
 
     told = set(SPEC["components"]["schemas"]["Problem"]["properties"]["code"]["enum"])
     made = {one.code: one.status for one in vars(errors).values() if isinstance(one, type) and

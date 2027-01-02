@@ -10,7 +10,7 @@ from compression import zstd
 
 import pytest
 
-from dock.kinds import Bucket
+from dock.adapters.bucket import Bucket
 
 MIB = 1 << 20
 TEXT = b"".join(f"line {i} of a text that compresses well\n".encode() for i in range(150_000))  # about 6 MB
@@ -136,7 +136,7 @@ def test_an_upload_the_store_refuses_changes_nothing(dock, monkeypatch):
     else:
         def full(*_):
             raise OSError(28, "No space left on device")
-        monkeypatch.setattr("dock.kinds.os.replace", full)
+        monkeypatch.setattr("dock.adapters.folder.os.replace", full)
     answer = dock.put("file", NOISE)
     assert code(answer) == "unavailable" and "No space" not in answer.text and "link" not in answer.text
     monkeypatch.undo()

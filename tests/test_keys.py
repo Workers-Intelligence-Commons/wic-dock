@@ -8,7 +8,7 @@ from hypothesis import HealthCheck, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule, run_state_machine_as_test
 
-from dock.kinds import Folder
+from dock.adapters.folder import Folder
 
 TEXT, NOISE = b"a line that shrinks\n" * 60, random.Random(5).randbytes(900)
 

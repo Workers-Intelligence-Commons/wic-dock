@@ -1,5 +1,6 @@
 """The dock's service as its callers meet it: over HTTP, on a free port, over a folder or a bucket."""
 
+import asyncio
 import contextlib
 import hashlib
 import os
@@ -15,14 +16,24 @@ from pathlib import Path
 import boto3
 import httpx
 import pytest
+from granian.server.embed.asyncio import Server
 from moto import mock_aws
 
-from dock.kinds import Bucket, Folder
-from dock.service import Service
-from dock.store import Store
-from dock_app.serving import server
+from dock.adapters.bucket import Bucket
+from dock.adapters.folder import Folder
+from dock.services.store import Store
+from dock.controllers.http.app import Dock, create_app
+from dock.controllers.serving import HEADERS_TIME, how
+from dock.runtime import FILE_MAX, REQUESTS_MAX, STALLED
 
 TOKEN = "a-token-of-the-tests"
+DOCK = [sys.executable, "-c", "from dock.controllers.cli import entry; entry()"]
+
+
+def answers_at(port) -> bool:
+    with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", port), timeout=1):
+        return True
+    return False
 
 
 class Served:
@@ -32,25 +43,37 @@ class Served:
     limits, waits, claim = {}, {}, None  # what a test sets, then restarts
 
     def __init__(self, kind, folder):
-        self.kind, self.folder, self.server = kind, folder, None
+        self.kind, self.folder = kind, folder
         self.start()
 
     def start(self):
         self.store = Store(self.kind, self.folder, self.claim and self.claim())
         self.store.open()
-        listening = socket.create_server(("127.0.0.1", 0))
-        self.url = f"http://127.0.0.1:{listening.getsockname()[1]}"
-        self.server = server(Service(self.store, {hashlib.sha256(TOKEN.encode()).hexdigest(): "tests"}, **self.limits),
-                             last=5, **self.waits)
-        self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [listening]})
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = free.getsockname()[1]
+        self.url, self.ended = f"http://127.0.0.1:{port}", threading.Event()
+        self.thread = threading.Thread(target=lambda: asyncio.run(self.serve(port)))
         self.thread.start()
+        until(lambda: answers_at(port))
         self.anyone = httpx.Client(base_url=self.url, timeout=60)
         self.client = httpx.Client(base_url=self.url, timeout=60, headers={"Authorization": f"Bearer {TOKEN}"})
+
+    async def serve(self, port):
+        """The server of the program, in this process: what it runs in is the only thing the tests change."""
+        most = self.limits.get("requests_max", REQUESTS_MAX)
+        known = {hashlib.sha256(TOKEN.encode()).hexdigest(): "tests"}
+        app = create_app(Dock(self.store, known, self.limits.get("file_max", FILE_MAX)), most, self.waits.get("stalled", STALLED))
+        server = Server(app, address="127.0.0.1", port=port,
+                        **how(most, self.waits.get("headers_time", HEADERS_TIME)))
+        serving = asyncio.ensure_future(server.serve())
+        await asyncio.to_thread(self.ended.wait)
+        server.stop()
+        await asyncio.wait([serving], timeout=5)
 
     def stop(self):
         self.anyone.close()
         self.client.close()
-        self.server.should_exit = True
+        self.ended.set()
         self.thread.join(30)
         self.store.close()
 
@@ -106,17 +129,10 @@ class Program:
         return {**kept, "DOCK_STORE": (self.folder / "dock").as_uri(), "DOCK_TOKENS": str(self.folder / "tokens"),
                 **more}
 
-    def start(self, port=0, code="from dock_app import entry; entry()", limits=(), **settings):
-        """limits: (what, how much) of the resource module, for the program alone."""
-        def limit_it():
-            for what, most in limits:
-                resource.setrlimit(what, (most, most))
-
-        before = self.log.stat().st_size if self.log.exists() else 0
-        with open(self.log, "ab") as log:
-            self.process = subprocess.Popen([sys.executable, "-c", code, "serve", "--port", str(port)], stderr=log,
-                                            cwd=self.folder, env=self.settings(**settings),
-                                            preexec_fn=limit_it if limits else None)
+    def start(self, port=0, first="", limits=(), **settings):
+        """first: what each of its processes runs before anything else. limits: (what, how much) of the resource
+        module, for the program alone."""
+        before = self.start_asked(first, limits, port, **settings)
         limit = time.monotonic() + 60
         while not (found := re.search(rb"listens on (http://\S+)", self.log.read_bytes()[before:])):
             assert self.process.poll() is None and time.monotonic() < limit, self.log.read_text()
@@ -124,15 +140,37 @@ class Program:
         self.url = found[1].decode()
         return self
 
+    def start_asked(self, first="", limits=(), port=0, **settings) -> int:
+        """Start it without waiting for it. What its log held before, in bytes."""
+        (self.folder / "first").mkdir(exist_ok=True)
+        (self.folder / "first" / "sitecustomize.py").write_text(first)
+        settings |= {"PYTHONPATH": str(self.folder / "first")} if first else {}
+        def limit_it():
+            for what, most in limits:
+                resource.setrlimit(what, (most, most))
+
+        before = self.log.stat().st_size if self.log.exists() else 0
+        with open(self.log, "ab") as log:
+            self.process = subprocess.Popen([*DOCK, "serve", "--port", str(port)], stderr=log, cwd=self.folder,
+                                            env=self.settings(**settings),
+                                            preexec_fn=limit_it if limits else None)
+        return before
+
     @contextlib.contextmanager
     def client(self):
         """Asks it with a token."""
         with httpx.Client(base_url=self.url, timeout=60, headers={"Authorization": f"Bearer {TOKEN}"}) as client:
             yield client
 
+    @property
+    def worker(self) -> int:
+        """The process that answers."""
+        children = Path(f"/proc/{self.process.pid}/task/{self.process.pid}/children").read_text().split()
+        return max(map(int, children), key=lambda one: Path(f"/proc/{one}/statm").read_text().split()[1].zfill(12))
+
     def memory(self, most=False) -> int:
         """The bytes of memory it holds now, or the most it held."""
-        said = Path(f"/proc/{self.process.pid}/status").read_text()
+        said = Path(f"/proc/{self.worker}/status").read_text()
         return int(re.search(rf"{'VmHWM' if most else 'VmRSS'}:\s+(\d+)", said)[1]) * 1024
 
     def kill(self):

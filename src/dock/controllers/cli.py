@@ -21,7 +21,17 @@ import logging
 import sys
 import time
 
-from dock.errors import DockError
+from ..domain.errors import DockError
+
+
+def log_lines():
+    """Write what the program logs on standard error, a line each, with its UTC time and its level."""
+    lines = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
+    lines.converter = time.gmtime
+    handler = logging.StreamHandler()
+    handler.setFormatter(lines)
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def main(argv=None) -> int:
@@ -41,19 +51,13 @@ def main(argv=None) -> int:
     putting.add_argument("file")
     args = parser.parse_args(argv)
 
-    lines = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
-    lines.converter = time.gmtime
-    handler = logging.StreamHandler()
-    handler.setFormatter(lines)
-    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    log_lines()
     try:
         if args.command == "serve":
             from .serving import serve
-            serve(args.host, args.port)
-            return 0
-        from . import asking
-        with asking.Dock() as dock:
+            return serve(args.host, args.port)
+        from . import client
+        with client.Dock() as dock:
             if args.command == "find":
                 for found in dock.find(args.prefix):
                     print(json.dumps(found))

@@ -10,8 +10,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from dock import blocks
-from dock.kinds import Bucket
+from dock.domain import blocks
+from dock.adapters.bucket import Bucket
 
 HERE = Path(__file__).parent / "old_docks"
 

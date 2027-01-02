@@ -199,14 +199,16 @@ version would give the older one.
 
 ## How the code is cut
 
-- `dock.service` reads and checks what a request asks. Nothing below it
-  knows HTTP.
-- `dock.store` finds, reads and puts files in place. `dock.runs` does it for
-  the logs of runs.
-- `dock.kinds` holds the places files can be kept in, and the few file
-  operations each supplies.
-- `dock_app` is the command, and what keeps one connection from costing the
-  service more than its share.
+- `dock.controllers` holds the command and, in `http`, the routes and what
+  keeps one connection from costing the service more than its share. They
+  read and check what a request asks. Nothing below them knows HTTP.
+- `dock.services` finds, reads and puts files in place, and does it for the
+  logs of runs.
+- `dock.ports` says the few file operations a place to keep files supplies.
+  `dock.adapters` holds these places: a folder and a bucket.
+- `dock.domain` holds what the rest shares and that touches nothing outside:
+  names, records, the format of compressed files, errors.
+- `dock.runtime` puts them together from the settings.
 
 ## Tests
 

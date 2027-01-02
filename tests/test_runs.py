@@ -6,7 +6,7 @@ import threading
 import httpx
 import pytest
 
-from dock import runs
+from dock.services import runs
 
 LOG = "/v1/runs/run-1/files/log.jsonl"
 

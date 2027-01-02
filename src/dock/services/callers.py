@@ -5,8 +5,8 @@ import hashlib
 import hmac
 from pathlib import Path
 
-from .errors import DockSettingError
-from .names import SHA256
+from ..domain.errors import DockSettingError
+from ..domain.names import SHA256
 
 
 def read_tokens(path) -> dict[str, str]:

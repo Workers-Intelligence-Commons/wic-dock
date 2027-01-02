@@ -3,6 +3,7 @@ slows and refuses what passes through it."""
 
 import hashlib
 import json
+import os
 import random
 import re
 import secrets
@@ -18,7 +19,7 @@ import httpx
 import pytest
 from botocore.config import Config
 
-from dock.opening import s3_client
+from dock.runtime import s3_client
 
 pytestmark = pytest.mark.docker
 
@@ -371,19 +372,21 @@ def test_a_bucket_serves_one_service_at_a_time(served, between, program_of):
     """Even from another machine, which holds none of its locks."""
     other = program_of("other machine")
     settings = served.s3 | {"XDG_CACHE_HOME": str(other.folder / "cache")}
-    short = "from dock import claim; claim.EVERY, claim.UNTIL = 1.0, 3.0; import dock.claim as c; " \
-            "c.Claim.__init__.__defaults__ = (1.0, 3.0); from dock_app import entry; entry()"
+    short = "import dock.adapters.claim as c; c.EVERY, c.UNTIL = 1.0, 3.0; c.Claim.__init__.__defaults__ = (1.0, 3.0)"
     served.kill()
-    served.start(code=short, **served.s3)
+    served.start(first=short, **served.s3)
     with pytest.raises(AssertionError, match="another dock service"):
-        other.start(code=short, **settings)
+        other.start(first=short, **settings)
     with served.client() as client:
         assert client.put("/v1/file?key=a", content=b"x").is_success
-    served.process.send_signal(signal.SIGSTOP)  # as a machine that sleeps
-    other.start(code=short, **settings)
+    both = served.process.pid, served.worker
+    for one in both:
+        os.kill(one, signal.SIGSTOP)  # as a machine that sleeps
+    other.start(first=short, **settings)
     with other.client() as client:
         assert client.put("/v1/file?key=a", content=b"other").is_success
-        served.process.send_signal(signal.SIGCONT)
+        for one in both:
+            os.kill(one, signal.SIGCONT)
         served.process.wait(30)  # it finds out, and stops
         assert client.get("/v1/file?key=a").content == b"other"
     assert "another dock service has this store" in served.log.read_text()

@@ -8,10 +8,11 @@ import sys
 import httpx
 import pytest
 
-from dock.errors import DockSettingError
-from dock.tokens import read_tokens
+from dock.domain.errors import DockSettingError
+from dock.services.callers import read_tokens
+from tests.conftest import until
 
-SERVE = [sys.executable, "-c", "from dock_app import entry; entry()", "serve", "--port", "0"]
+SERVE = [sys.executable, "-c", "from dock.controllers.cli import entry; entry()", "serve", "--port", "0"]
 
 
 def refusal(program, **settings):
@@ -63,13 +64,36 @@ def test_it_stops_when_asked(program, stop):
 def test_it_stops_when_asked_before_it_serves(program, stop):
     """Asked in the middle of its start, and with SIGINT ignored, as a shell has it for what it starts in the
     background."""
-    asked = f"import signal; signal.signal(signal.SIGINT, signal.SIG_IGN); import dock.store as s, os; real = s.Store.open\n" \
-            f"def opened(self): real(self); os.kill(os.getpid(), {int(stop)})\n" \
-            f"s.Store.open = opened\nfrom dock_app import entry; entry()"
-    ended = subprocess.run([sys.executable, "-c", asked, *SERVE[-3:]], capture_output=True, text=True, timeout=20,
-                           cwd=program.folder, env=program.settings())
-    assert ended.returncode == 0 and "Traceback" not in ended.stderr, ended.stderr
+    program.start_asked(f"import signal; signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+                        f"import dock.services.store as s, os; real = s.Store.open\n"
+                        f"def opened(self): real(self); os.kill(os.getppid(), {int(stop)})\n"
+                        f"s.Store.open = opened\n")
+    assert program.process.wait(20) == 0 and "Traceback" not in program.log.read_text(), program.log.read_text()
     program.start()  # and the store is free
+
+
+def test_a_service_killed_leaves_nothing_that_answers(program):
+    """The process that answers ends with the one that was started, which is all a supervisor sees."""
+    url = program.start().url
+    program.process.kill()
+    program.process.wait(10)
+    until(lambda: refused(url), 5)
+    program.start()
+
+
+def refused(url) -> bool:
+    try:
+        httpx.get(f"{url}/v1/health", timeout=1)
+    except httpx.TransportError:
+        return True
+    return False
+
+
+def test_two_services_never_share_a_port(program, program_of):
+    """Each would get a part of the requests, as if files came and went."""
+    port = int(program.start().url.rpartition(":")[2])
+    with pytest.raises(AssertionError, match="Address already in use"):
+        program_of("other").start(port=port)
 
 
 def test_it_answers_unavailable_once_its_folder_is_gone(program):

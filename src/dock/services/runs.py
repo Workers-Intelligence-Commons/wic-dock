@@ -33,13 +33,13 @@ import re
 import threading
 import time
 
-from . import blocks
-from .errors import CorruptFile, Invalid, MissingFile, MixedRecord, OutOfSequence
-from .kinds import Absent, Changed
-from .names import NAME
+from ..domain import blocks
+from ..domain.errors import CorruptFile, Invalid, MissingFile, MixedRecord, OutOfSequence
+from ..domain.names import NAME
+from ..ports.kind import Absent, Changed
+from ..transfers import PIECE, downloads
 from .store import Kept
 from .stored import OLD, PACKED
-from .transfers import PIECE, downloads
 
 RUNS = "runs/"
 OPEN = ".open"

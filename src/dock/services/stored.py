@@ -3,13 +3,13 @@ meanwhile raises Changed, so a reader never gets bytes of two files."""
 
 import functools
 
-from . import blocks
-from .errors import CorruptFile
-from .kinds import Changed
-from .transfers import PIECE, downloads
+from ..domain import blocks
+from ..domain.errors import CorruptFile
+from ..ports.kind import Changed
+from ..transfers import PIECE, downloads
 
 PACKED = "!.zst"  # the end of the name of a file kept compressed, which no key can have
-OLD = ".zst"  # what it was before: a key can end so too, so the file itself says which it is (dock.store)
+OLD = ".zst"  # what it was before: a key can end so too, so the file itself says which it is (dock.services.store)
 TAIL = 64 << 10  # bytes read at a compressed file's end for its seek table: the whole table up to 8,000 frames
 
 
@@ -64,7 +64,7 @@ class Stored:
         return data
 
     def is_of_a_writer(self) -> bool:
-        """Whether the file is, to all appearances, one dock.blocks.Writer
+        """Whether the file is, to all appearances, one dock.domain.blocks.Writer
         made."""
         try:
             return self.table.is_of_a_writer(self.stored)

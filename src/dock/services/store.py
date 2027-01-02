@@ -1,14 +1,14 @@
-"""What the dock's service does with files, over one kind (dock.kinds): find
+"""What the dock's service does with files, over one kind (dock.ports.kind): find
 them, read them as they were when found, and put each in place whole or not at
 all.
 
 A file is stored under its key, or compressed under its key and !.zst when
-that is smaller (dock.blocks). No key can end so. A key that ends in .zst is
+that is smaller (dock.domain.blocks). No key can end so. A key that ends in .zst is
 always kept compressed.
 
 Earlier versions ended the name of a compressed file in .zst alone, as the key
 of a file kept as it is can end too. Such a file says which of the two it is
-when it is found or listed: compressed when it has all that dock.blocks gives a
+when it is found or listed: compressed when it has all that dock.domain.blocks gives a
 file, and else the file of the key its name is. Nothing is changed in a store
 but what a request changes."""
 
@@ -25,15 +25,23 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 
-from . import blocks, records
+from ..domain import blocks, records
+from ..domain.errors import (
+    CorruptFile,
+    DigestMismatch,
+    DockSettingError,
+    Invalid,
+    MissingFile,
+    NoDockFolder,
+    RecordTooLarge,
+    Unavailable,
+)
+from ..domain.names import KEY, NAME, PLAIN_NAME
+from ..files import lock_file, unlock_file
+from ..ports.kind import Absent, Changed
+from ..transfers import PIECE, downloads
 from .ahead import Ahead
-from .errors import (CorruptFile, DigestMismatch, DockSettingError, Invalid, MissingFile, NoDockFolder, RecordTooLarge,
-                     Unavailable)
-from .files import lock_file, unlock_file
-from .kinds import Absent, Changed
-from .names import KEY, NAME, PLAIN_NAME
 from .stored import OLD, PACKED, Stored, looks_packed
-from .transfers import PIECE, downloads
 
 CONTENTS = "cache/files/"  # where the files named by their content are
 CONTENT = re.compile(f"{CONTENTS}([0-9a-f]{{64}})")
@@ -128,7 +136,7 @@ class Gathered:
 class Store:
     def __init__(self, kind, folder, claim=None, record_max=RECORD_MAX):
         """folder: one of this machine's own, where bytes are gathered. claim:
-        what keeps other machines off the store (dock.claim), when the lock
+        what keeps other machines off the store (dock.adapters.claim), when the lock
         of that folder does not."""
         self.kind, self.folder, self.claim, self.record_max = kind, Path(folder), claim, record_max
         self._locks = [threading.Lock() for _ in range(256)]
@@ -300,6 +308,16 @@ class Store:
                     self._say(f"{key} is not on the dock. {lone} is, as a file of its own: if an earlier version of the "
                               f"dock had compressed {key}, that is what is left of it")
                 raise MissingFile(f"{key} is not on the dock")
+        raise Unavailable(f"{key} is replaced again and again")
+
+    def with_file(self, key, use, find=None):
+        """use(the file under key), again when the file was replaced or
+        removed before use had its first bytes."""
+        for _ in range(5):
+            try:
+                return use((find or self.find)(key))
+            except (Absent, Changed):
+                continue
         raise Unavailable(f"{key} is replaced again and again")
 
     def named(self, name) -> Stored:

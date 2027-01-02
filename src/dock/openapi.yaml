@@ -27,9 +27,11 @@ info:
     | A record, as the dock stores it: indented JSON | 32 MiB * | `record_too_large` |
     | A file, a content, a result, a run's file or the lines of one request | 1 TiB * | `file_too_large` |
     | A key | 700 characters, in names of 200 at most, are always taken | `invalid` for a longer one the store cannot hold |
-    | A request's first line and headers | 64 KiB, and 60 seconds to come in | `headers_too_large`, or the connection is cut |
+    | A request's first line and headers | 64 KiB, in 100 headers at most, and 60 seconds to come in | 431 without a body, or the connection is cut |
     | Requests at once | 512 * | `busy`, with `Retry-After` |
     | A caller that neither sends a byte of its body nor reads one of its answer | 300 seconds * | the connection is cut |
+
+    Bytes that are no HTTP/1.1 request get a 400 without a body, and their connection is closed.
 
     A slow caller that goes on sending or reading is never cut. A request that is refused while its body still comes
     has 60 seconds and 1 GiB to end it.
@@ -352,7 +354,7 @@ components:
       description: |
         The request was not met. The status goes with the code: `invalid` 400, `unauthorized` 401, `not_found` 404,
         `mixed_record` and `out_of_sequence` 409, `record_too_large` and `file_too_large` 413,
-        `range_not_satisfiable` 416, `digest_mismatch` 422, `headers_too_large` 431, `corrupt` and `internal` 500,
+        `range_not_satisfiable` 416, `digest_mismatch` 422, `corrupt` and `internal` 500,
         `busy` and `unavailable` 503. `corrupt` is a stored file that no longer matches what was stored. `busy` and
         `unavailable` pass: the caller asks again later.
       content: {application/problem+json: {schema: {$ref: "#/components/schemas/Problem"}}}
@@ -370,7 +372,7 @@ components:
         code:
           type: string
           description: What a program tells failures apart by
-          enum: [invalid, unauthorized, not_found, mixed_record, out_of_sequence, range_not_satisfiable, digest_mismatch, corrupt, internal, unavailable, record_too_large, file_too_large, headers_too_large, busy]
+          enum: [invalid, unauthorized, not_found, mixed_record, out_of_sequence, range_not_satisfiable, digest_mismatch, corrupt, internal, unavailable, record_too_large, file_too_large, busy]
         detail: {type: string, description: What a person reads}
     Name: {type: string, pattern: "^[A-Za-z0-9_-][A-Za-z0-9._-]*$"}
     Key: {type: string, description: "Names joined by slashes", pattern: "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$", examples: [models/pocket/model.safetensors]}

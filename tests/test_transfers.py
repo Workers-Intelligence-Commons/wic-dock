@@ -7,9 +7,10 @@ import time
 
 import pytest
 
-from dock import sizing, transfers
-from dock.kinds import Bucket
-from dock.stored import Stored
+from dock import sizing
+from dock import transfers
+from dock.adapters.bucket import Bucket
+from dock.services.stored import Stored
 from dock.transfers import Transfers
 
 GIB = 1 << 30
@@ -144,7 +145,7 @@ def test_a_failed_part_stops_the_parts_of_its_upload_that_have_not_started(tmp_p
 
 @pytest.mark.parametrize("compressed", [True, False])
 def test_a_file_of_a_bucket_is_fetched_several_parts_at_once_and_given_in_order(bucket, monkeypatch, compressed):
-    from dock import blocks
+    from dock.domain import blocks
 
     machine = Machine(monkeypatch, part=1)
     monkeypatch.setattr(transfers, "_made", {"downloads": Transfers(4, settle=0.0)})

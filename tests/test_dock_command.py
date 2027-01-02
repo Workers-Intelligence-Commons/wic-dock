@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from dock_app import main
+from dock.controllers.cli import main
 from tests.conftest import TOKEN
 
 

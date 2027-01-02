@@ -1,18 +1,20 @@
-"""The service's settings: where it keeps its files, a file:// or s3:// URL, an
-S3 store's keys, endpoint and region, and its limits."""
+"""What the service runs with, made from its settings: where it keeps its files,
+a file:// or s3:// URL, an S3 store's keys, endpoint and region, who may write,
+and its limits."""
 
 import os
 import re
-import signal
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from .ahead import REQUESTS
-from .claim import Claim
-from .errors import DockSettingError
-from .kinds import Bucket, Folder
+from .adapters.bucket import Bucket
+from .adapters.claim import Claim
+from .adapters.folder import Folder
+from .domain.errors import DockSettingError
+from .services.ahead import REQUESTS
+from .services.callers import listed_tokens, read_tokens
+from .services.store import RECORD_MAX, Store
 from .settings import setting
-from .store import RECORD_MAX, Store
 from .transfers import DOWNLOADS, UPLOADS
 
 STORE = "DOCK_STORE"
@@ -22,6 +24,11 @@ S3_SETTINGS = {"access_key_id": f"{STORE}_ACCESS_KEY_ID", "secret_access_key": f
 S3_REQUIRED = ("access_key_id", "secret_access_key")
 S3_DEFAULT_REGION = "us-east-1"
 RECORD = "DOCK_MAX_RECORD_BYTES"
+CALLERS, TOKENS = "DOCK_CALLERS", "DOCK_TOKENS"
+FILE, REQUESTS_AT_ONCE, STALL = "DOCK_MAX_FILE_BYTES", "DOCK_MAX_REQUESTS", "DOCK_STALL_SECONDS"
+FILE_MAX = 1 << 40  # bytes of one file, unless the settings say otherwise
+REQUESTS_MAX = 512  # requests under way at once, unless the settings say otherwise
+STALLED = 300  # seconds a caller may go without sending or reading a byte, unless the settings say otherwise
 
 
 def number(name, default, environ=None, env_file=".env") -> int:
@@ -58,7 +65,7 @@ def s3_client(settings, once=False):
         region_name=settings.get("region", S3_DEFAULT_REGION),
         config=Config(
             ignore_configured_endpoint_urls=True,
-            # as many open connections as parts sent, parts fetched and reads in flight at once (dock.ahead)
+            # as many open connections as parts sent, parts fetched and reads in flight at once (dock.services.ahead)
             max_pool_connections=UPLOADS + DOWNLOADS + REQUESTS,
             # a store that asks to slow down is asked again, later and later
             retries={"mode": "standard", "total_max_attempts": 1 if once else 6}, connect_timeout=5 if once else 10,
@@ -98,8 +105,24 @@ def default_cache() -> Path:
     return Path(base or Path.home() / ".cache") / "dock"
 
 
-def open_store(environ=None, env_file=".env") -> Store:
-    """The store DOCK_STORE names, taken for this process (Store.open)."""
+def limits() -> tuple[int, int, int]:
+    """(bytes of one file, requests under way at once, seconds a caller may
+    stop for)."""
+    return number(FILE, FILE_MAX), number(REQUESTS_AT_ONCE, REQUESTS_MAX), number(STALL, STALLED)
+
+
+def known_callers() -> dict[str, str]:
+    """{sha256 of a token: its caller's name} of who may write."""
+    path, callers = setting(TOKENS), setting(CALLERS)
+    if (path is None) == (callers is None):
+        raise DockSettingError(f"set one of {CALLERS} and {TOKENS}: who may write, as a name then the sha256 of its "
+                               f"token, one after a comma or in a file with one on each line")
+    return listed_tokens(callers) if path is None else read_tokens(path)
+
+
+def open_store(stop, environ=None, env_file=".env") -> Store:
+    """The store DOCK_STORE names, taken for this process (Store.open).
+    stop: called when it turns out that another service writes in it."""
     url = setting(STORE, environ, env_file)
     if url is None:
         raise DockSettingError(f"{STORE} is not set: it says where the dock's service keeps its files, "
@@ -115,7 +138,7 @@ def open_store(environ=None, env_file=".env") -> Store:
         own = default_cache() / parsed.netloc / (prefix or "_")
         kind = Bucket(s3_client(settings), parsed.netloc, prefix, asking=s3_client(settings, once=True),
                       notes=own / "uploads")
-        store = Store(kind, own / "incoming", Claim(kind, own, _stop), record_max)
+        store = Store(kind, own / "incoming", Claim(kind, own, stop), record_max)
     else:
         raise DockSettingError(f"{STORE} is file:///path or s3://bucket/prefix, not {url!r}")
     from botocore.exceptions import BotoCoreError, ClientError
@@ -125,8 +148,3 @@ def open_store(environ=None, env_file=".env") -> Store:
     except (BotoCoreError, ClientError) as error:
         raise DockSettingError(f"the store {url} cannot be used with these settings: {error}") from None
     return store
-
-
-def _stop():
-    """Stop this program as whoever runs it would."""
-    os.kill(os.getpid(), signal.SIGTERM)

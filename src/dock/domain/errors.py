@@ -56,10 +56,6 @@ class DigestMismatch(DockError):
     code, status = "digest_mismatch", 422
 
 
-class HeadersTooLarge(DockError):
-    code, status = "headers_too_large", 431
-
-
 class CorruptFile(DockError):
     """A stored file no longer matches what was stored."""
 
