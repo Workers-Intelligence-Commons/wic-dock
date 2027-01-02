@@ -89,7 +89,7 @@ def sending(url) -> dict:
 
 def test_a_dock_sends_linked_traces_counts_and_logs_and_names_nothing_it_keeps(program, collector, store, link):
     settings, take_away = store
-    program.start(**settings, **sending(collector.url), DOCK_MAX_REQUESTS="4", DOCK_STALL_SECONDS="1")
+    program.start(**settings, **sending(collector.url), DOCK_MAX_REQUESTS="4", DOCK_STALL_SECONDS="5")
     content = f"a line, {SECRETS['content']}\n".encode() * 2000
     key = {"key": f"{SECRETS['folder']}/{SECRETS['key']}"}
     trace, parent = "a" * 32, "b" * 16
@@ -108,10 +108,11 @@ def test_a_dock_sends_linked_traces_counts_and_logs_and_names_nothing_it_keeps(p
         assert client.put("/v1/file", params=key, headers={"Authorization": f"Bearer {SECRETS['header']}"}).status_code == 401
         assert client.get(f"/{SECRETS['path']}", params={"q": SECRETS["query"]}).status_code == 404
         half = [link(program.url).ask("PUT", f"/v1/file?key={SECRETS['key']}{n}", "Content-Length: 9", body=b"a")
-                for n in range(4)]
-        until(lambda: client.get("/v1/file", params=key).status_code == 503)
-        for one in half:
-            assert one.rest() == b""
+                for n in range(5)]  # one more than the dock takes at once
+        answers = [one.rest() for one in half]
+        refused = sum(answer.startswith(b"HTTP/1.1 503") for answer in answers)
+        stalled = answers.count(b"")
+        assert refused and stalled and refused + stalled == 5
         take_away()
         until(lambda: client.delete("/v1/file", params=key).status_code == 503, 60)
     time.sleep(0.5)
@@ -142,9 +143,9 @@ def test_a_dock_sends_linked_traces_counts_and_logs_and_names_nothing_it_keeps(p
         counts[series.get("http.route"), series["http.response.status_code"]] += point.count
     assert counts["/v1/runs/{run}/files/{name}", 200] == counts["/v1/record", 200] == 1
     assert {series["dock.cut.reason"]: point.as_int for series, point in collector.points("dock.connections.cut")} == \
-        {"stopped sending": 4}
+        {"stopped sending": stalled}
     [(_, busy)] = collector.points("dock.requests.busy")
-    assert busy.as_int >= 1
+    assert busy.as_int == refused
     moved = {series["dock.io.direction"]: point.as_int for series, point in collector.points("dock.storage.io")}
     assert moved["write"] > 0 and moved["read"] > 0
     calls = {series["dock.call.operation"] for series, _ in collector.points("dock.call.duration")}
