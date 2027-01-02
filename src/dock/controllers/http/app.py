@@ -1,5 +1,6 @@
 """The dock over HTTP, as openapi.yaml describes it."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from importlib.metadata import version
 
@@ -54,16 +55,20 @@ async def _no_route(request, error):
     return await refused(refusal, request, Body(request))
 
 
-def create_app(dock: Dock, requests_max, stalled, started=None, stopped=None) -> FastAPI:
-    """started and stopped: called when the server starts and once it ended."""
+def create_app(dock: Dock, requests_max, stalled, started=None, stopped=None, enough=None) -> FastAPI:
+    """started and stopped: called when the server starts and once it ended. enough: the signal that ends every request
+    still under way."""
     watch = Stalled(stalled, 2 * requests_max)
 
     @asynccontextmanager
     async def lifespan(_app):
+        if enough is not None:
+            asyncio.get_running_loop().add_signal_handler(enough, watch.cut_all)
         async with watch.watching():
             if started is not None:
                 started()
             yield
+            await watch.ended()
         if stopped is not None:
             stopped()
 

@@ -4,6 +4,7 @@ import hashlib
 import signal
 import subprocess
 import sys
+import time
 
 import httpx
 import pytest
@@ -70,6 +71,26 @@ def test_it_stops_when_asked_before_it_serves(program, stop):
                         f"s.Store.open = opened\n")
     assert program.process.wait(20) == 0 and "Traceback" not in program.log.read_text(), program.log.read_text()
     program.start()  # and the store is free
+
+
+@pytest.mark.parametrize("ask", [("PUT", "/v1/file?key=half", "Content-Length: 10"), ("GET", "/v1/file?key=large")],
+                         ids=["one that stopped sending", "one that stopped reading"])
+def test_a_request_that_does_not_end_only_delays_the_stop(program, link, ask):
+    """The service then leaves its store as at any stop: on a bucket, the next one would wait for it otherwise."""
+    program.start(first="import dock.controllers.serving as s; s.LAST = 1\nimport dock.services.store as t, sys\n"
+                        "real = t.Store.close\n"
+                        "def close(self): real(self); print('the store was left', file=sys.stderr, flush=True)\n"
+                        "t.Store.close = close\n")
+    with program.client() as client:
+        assert client.put("/v1/file?key=large", content=bytes(64 << 20)).is_success
+    with link(program.url, small=True) as one:
+        one.ask(*ask, body=b"abc" if ask[0] == "PUT" else b"")
+        time.sleep(0.5)
+        began = time.monotonic()
+        program.process.send_signal(signal.SIGTERM)
+        assert program.process.wait(20) == 0 and 1 <= time.monotonic() - began < 6
+    said = program.log.read_text()
+    assert "the store was left" in said and "Traceback" not in said
 
 
 def test_a_service_killed_leaves_nothing_that_answers(program):

@@ -15,7 +15,7 @@ from ..domain.errors import DockError
 from ..runtime import known_callers, limits, open_store
 from .cli import log_lines
 from .http.app import Dock, create_app
-from .serving import LISTENS, is_this_machine
+from .serving import ENOUGH, LISTENS, is_this_machine
 
 MMAP_THRESHOLD, ARENA_MAX = -3, -8  # what glibc's malloc.h calls them
 DIES_WITH = 1  # Linux's PR_SET_PDEATHSIG
@@ -36,7 +36,7 @@ def app():
         os._exit(1)
     return create_app(Dock(store, known_callers(), file_max), requests_max, stalled,
                       started=lambda: threading.Thread(target=_say, args=(host, int(port)), daemon=True).start(),
-                      stopped=store.close)
+                      stopped=store.close, enough=ENOUGH)
 
 
 def _say(host, port):

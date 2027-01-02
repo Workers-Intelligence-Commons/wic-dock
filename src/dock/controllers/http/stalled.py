@@ -43,6 +43,13 @@ class Stalled:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
 
+    async def ended(self):
+        """Wait for the requests under way. The server says that it stops once their connections are closed, while they
+        may still use the store."""
+        while self._asking:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.01)  # and for what ends with their tasks, such as the threads they used
+
     def middleware(self, app):
         async def watched(scope, receive, send):
             if scope["type"] != "http":
@@ -103,6 +110,10 @@ class Stalled:
             if now - seen[who][1] >= self.seconds:
                 _cut(link)
         self._seen = seen
+
+    def cut_all(self):
+        for _, link in _connections(self._ports):
+            _cut(link)
 
     def _cut_caller(self, caller):
         for who, link in _connections(self._ports):

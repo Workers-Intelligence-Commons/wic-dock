@@ -7,6 +7,7 @@ import logging
 import os
 import signal
 import socket
+import threading
 
 from granian import Granian
 from granian.constants import HTTPModes, Interfaces
@@ -18,6 +19,8 @@ LISTENS = "DOCK_LISTENS"  # how the first process tells the second where it list
 HEADERS_MAX = 64 << 10  # bytes of a request's first line and headers
 HEADERS_TIME = 60  # seconds they have to come in, and an idle connection stays
 LAST = 30  # seconds the requests under way have to end once the service is asked to stop
+CLOSING = 10  # seconds the process that answers then has to give up what is left and leave the store
+ENOUGH = getattr(signal, "SIGUSR1", None)  # tells that process that LAST went by; Windows has no such signal
 
 
 def how(requests_max, headers_time=HEADERS_TIME) -> dict:
@@ -37,7 +40,8 @@ def serve(host, port) -> int:
     with _taken(host, port) as port:
         os.environ[LISTENS] = f"{host} {port}"
         server = Granian("dock.controllers.answering:app", address=host, port=port, factory=True,
-                         workers_kill_timeout=LAST, **how(requests_max))
+                         workers_kill_timeout=LAST + CLOSING, **how(requests_max))
+        server.on_startup(lambda: _end_what_lasts(server))
         try:
             server.serve()
         except KeyboardInterrupt:  # before it listened for the signals itself
@@ -48,6 +52,19 @@ def serve(host, port) -> int:
         return 1
     logging.info("the dock stopped, as asked")
     return 0
+
+
+def _end_what_lasts(server):
+    """Once asked to stop, the server waits for the requests under way for as long as they take: say when to give up."""
+    def asked(number, frame):
+        later = threading.Timer(LAST, lambda: [os.kill(one.inner.pid, ENOUGH) for one in server.wrks if one.is_alive()])
+        later.daemon = True
+        later.start()
+        stop(number, frame)
+    stop = signal.getsignal(signal.SIGTERM)
+    if ENOUGH is not None:
+        for one in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(one, asked)
 
 
 @contextlib.contextmanager
